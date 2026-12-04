@@ -1,0 +1,52 @@
+[package]
+name = "ls-desktop"
+description = "内网互传托盘工具（Iced 原生界面）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "local-sender"
+path = "src/main.rs"
+
+[dependencies]
+ls-core = { path = "../ls-core" }
+# wgpu + canvas：只有 wgpu 后端的窗口 surface 带 alpha 通道，透明宠物窗依赖它；
+# canvas 用于宠物与环形展开的程序化矢量动画。
+iced = { version = "0.14", default-features = false, features = [
+    "wgpu",
+    "canvas",
+    "crisp",
+    "web-colors",
+    "thread-pool",
+    "basic-shaping",
+    "advanced-shaping",
+    "linux-theme-detection",
+    "x11",
+    "wayland",
+    "tokio",
+] }
+tokio = { version = "1", features = ["time"] }
+# 原生文件选择框；Linux 走 xdg-portal，避免额外 GTK 依赖
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+open = "5"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# 分层窗口的软件光栅化：逐像素 alpha 无法由 wgpu 交换链提供
+tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+# 环形里联系人头像的首字符（CJK 需要系统字体）
+swash = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# KSNI 后端，避免依赖 libappindicator / GTK
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+# 只有 Linux 需要探测合成器
+x11-dl = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 隐藏 Dock 图标：NSApplicationActivationPolicy::Accessory
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.27"

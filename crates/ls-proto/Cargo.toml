@@ -1,0 +1,10 @@
+[package]
+name = "ls-proto"
+description = "轻传协议层：纯数据结构，无 IO、无 UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

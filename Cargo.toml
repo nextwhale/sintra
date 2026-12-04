@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ls-proto",
+    "crates/ls-core",
+    "crates/ls-web",
+    "crates/ls-desktop",
+    "crates/ls-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# 依赖的调试信息占了 debug 包体的绝大部分（NSH 静态链接后约 800MB）。
+# 自家 crate 照旧带调试信息，第三方只留不带 DWARF 的机器码。
+[profile.dev.package."*"]
+debug = false

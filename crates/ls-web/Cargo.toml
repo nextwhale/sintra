@@ -1,0 +1,8 @@
+[package]
+name = "ls-web"
+description = "轻传手机端 H5 静态资源"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

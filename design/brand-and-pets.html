@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>轻传 · 品牌标识与宠物形象</title>
+<style>
+  :root{
+    --bg:#0a0d13;
+    --panel:rgba(22,25,32,.88);
+    --surface:rgba(255,255,255,.06);
+    --line:rgba(255,255,255,.13);
+    --text:#f3f6fb;
+    --muted:#9aa4b5;
+    --brand:#3b82f6;
+    --brand-press:#2563eb;
+    --danger:#ef4444;
+    --ok:#34d399;
+    --radius:22px;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  html,body{margin:0}
+  body{
+    background:
+      radial-gradient(900px 520px at 12% -8%, rgba(59,130,246,.20), transparent 62%),
+      radial-gradient(760px 480px at 96% 4%, rgba(34,211,238,.12), transparent 60%),
+      var(--bg);
+    color:var(--text);
+    font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+    padding:44px 28px 96px;
+  }
+  .wrap{max-width:1180px;margin:0 auto}
+  header.top{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-bottom:34px}
+  .brandline{display:flex;align-items:center;gap:14px}
+  .brandline .mark{width:44px;height:44px;display:grid;place-items:center;border-radius:14px;background:rgba(59,130,246,.14);border:1px solid rgba(59,130,246,.3)}
+  h1{font-size:22px;letter-spacing:.4px;margin:0}
+  .sub{color:var(--muted);font-size:13px;margin-top:6px}
+  nav{display:flex;gap:8px}
+  nav a{
+    color:var(--muted);text-decoration:none;font-size:13px;padding:8px 14px;border-radius:999px;
+    border:1px solid var(--line);background:rgba(255,255,255,.03);transition:.18s;
+  }
+  nav a:hover{color:var(--text);border-color:rgba(59,130,246,.5);background:rgba(59,130,246,.12)}
+  section{margin-top:52px}
+  h2{font-size:17px;margin:0 0 6px;display:flex;align-items:center;gap:10px}
+  h2 .idx{font-size:11px;color:var(--brand);border:1px solid rgba(59,130,246,.4);background:rgba(59,130,246,.12);padding:2px 8px;border-radius:999px;letter-spacing:1px}
+  .lead{color:var(--muted);font-size:13px;line-height:1.8;margin:8px 0 22px;max-width:860px}
+  .grid{display:grid;gap:16px}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  @media(max-width:980px){.g4{grid-template-columns:repeat(2,1fr)}.g3{grid-template-columns:1fr}}
+
+  .card{
+    background:var(--panel);
+    border:1px solid var(--line);
+    border-radius:var(--radius);
+    padding:18px;
+    box-shadow:0 22px 54px rgba(0,0,0,.48);
+  }
+  .logo-cell{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
+  .logo-stage{
+    width:100%;aspect-ratio:1;border-radius:18px;display:grid;place-items:center;
+    background:linear-gradient(160deg,rgba(255,255,255,.07),rgba(255,255,255,.015));
+    border:1px solid rgba(255,255,255,.07);
+  }
+  .logo-stage svg{width:76%;height:76%}
+  .logo-name{font-size:14px;font-weight:600}
+  .logo-desc{font-size:12px;color:var(--muted);line-height:1.7;margin:0}
+  .pick{margin-top:4px;font-size:11px;color:var(--brand);border:1px dashed rgba(59,130,246,.45);border-radius:999px;padding:3px 10px}
+
+  .sizes{display:flex;align-items:center;gap:26px;flex-wrap:wrap;margin-top:18px;padding:18px 20px}
+  .size-item{display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--muted);font-size:11px}
+  .size-item svg{display:block}
+
+  .traybar{
+    display:flex;align-items:center;gap:14px;margin-top:18px;padding:12px 20px;border-radius:14px;
+    background:rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.08);
+  }
+  .traybar .win{display:flex;align-items:center;gap:6px;margin-left:auto;font-size:11px;color:#c7cedb;opacity:.8}
+  .traybar .clock{font-size:11px;color:#c7cedb;opacity:.8;margin-left:10px}
+
+  .pet-card{display:flex;flex-direction:column;gap:14px}
+  .pet-stage{
+    position:relative;border-radius:18px;overflow:hidden;aspect-ratio:1.16;
+    background:
+      radial-gradient(120px 90px at 78% 18%, rgba(255,255,255,.10), transparent 70%),
+      linear-gradient(160deg,#22304a,#131a27 62%,#0e141d);
+    border:1px solid rgba(255,255,255,.07);
+    display:grid;place-items:center;
+  }
+  .pet-stage .pet{width:52%;height:52%}
+  .pet-stage .pet.big{width:64%;height:64%}
+  .pet-meta h3{margin:0 0 4px;font-size:15px}
+  .pet-meta p{margin:0;font-size:12px;color:var(--muted);line-height:1.75}
+  .tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+  .tag{font-size:11px;color:#bcd2f7;background:rgba(59,130,246,.13);border:1px solid rgba(59,130,246,.28);padding:3px 9px;border-radius:999px}
+
+  .ringbox{display:grid;place-items:center;padding:26px;position:relative;min-height:420px}
+  .ring{position:relative;width:340px;height:340px}
+  .ring .center{position:absolute;left:122px;top:122px;width:96px;height:96px;border-radius:50%;display:grid;place-items:center;cursor:pointer;transition:.2s}
+  .ring .center:hover{transform:scale(1.05)}
+  .ring .seat{position:absolute;width:66px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+  .ring .seat .av{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-size:15px;color:#fff;background:rgba(59,130,246,.85);border:1px solid rgba(255,255,255,.22);box-shadow:0 8px 18px rgba(0,0,0,.4)}
+  .ring .seat.off .av{background:rgba(148,163,184,.5)}
+  .hint{font-size:12px;color:var(--muted);text-align:center;margin-top:6px}
+  .tech{display:grid;gap:12px;grid-template-columns:1fr 1fr;margin-top:8px}
+  @media(max-width:880px){.tech{grid-template-columns:1fr}}
+  .tech .row{display:flex;gap:12px;padding:14px 16px;border-radius:16px;background:var(--surface);border:1px solid rgba(255,255,255,.06)}
+  .tech .k{font-size:11px;color:var(--brand);letter-spacing:1px;min-width:52px;padding-top:2px}
+  .tech .v{font-size:12.5px;color:#cfd7e6;line-height:1.8}
+  .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(52,211,153,.14);border:1px solid rgba(52,211,153,.3);color:#6ee7b7}
+  .badge.warn{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.3);color:#fca5a5}
+  footer{margin-top:64px;color:#5f6b7e;font-size:12px;text-align:center}
+
+  /* ---------- 动画 ---------- */
+  @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+  @keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.12)}}
+  @keyframes earL{0%,88%,100%{transform:rotate(0)}93%{transform:rotate(-9deg)}}
+  @keyframes earR{0%,88%,100%{transform:rotate(0)}93%{transform:rotate(9deg)}}
+  @keyframes tail{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(6deg)}}
+  @keyframes float{0%,100%{transform:translateY(0) rotate(-1deg)}50%{transform:translateY(-5px) rotate(1deg)}}
+  @keyframes fluke{0%,100%{transform:rotate(-6deg)}50%{transform:rotate(10deg)}}
+  @keyframes bubble{0%{transform:translateY(6px);opacity:0}25%{opacity:.85}100%{transform:translateY(-18px);opacity:0}}
+  @keyframes paddle{to{transform:rotate(360deg)}}
+  @keyframes flagwave{0%,100%{transform:skewY(0) scaleX(1)}50%{transform:skewY(-6deg) scaleX(.93)}}
+  @keyframes cloud{0%{transform:translateX(0);opacity:.5}50%{opacity:.85}100%{transform:translateX(-14px);opacity:.5}}
+  @keyframes wingL{0%,100%{transform:rotate(6deg)}50%{transform:rotate(-10deg)}}
+  @keyframes wingR{0%,100%{transform:rotate(-6deg)}50%{transform:rotate(10deg)}}
+
+  .k-bob{animation:bob 2.6s ease-in-out infinite}
+  .k-eyes{animation:blink 4.4s infinite;transform-box:fill-box;transform-origin:center}
+  .k-ear-l{animation:earL 5.2s ease-in-out infinite;transform-box:fill-box;transform-origin:50% 92%}
+  .k-ear-r{animation:earR 5.2s .15s ease-in-out infinite;transform-box:fill-box;transform-origin:50% 92%}
+  .k-tail{animation:tail 3.1s ease-in-out infinite;transform-box:fill-box;transform-origin:88% 74%}
+
+  .w-float{animation:float 3.4s ease-in-out infinite}
+  .w-eye{animation:blink 5.6s infinite;transform-box:fill-box;transform-origin:center}
+  .w-tail{animation:fluke 2.2s ease-in-out infinite;transform-box:fill-box;transform-origin:6% 50%}
+  .w-b1{animation:bubble 3.2s ease-out infinite}
+  .w-b2{animation:bubble 3.2s .7s ease-out infinite}
+  .w-b3{animation:bubble 3.2s 1.5s ease-out infinite}
+
+  .s-float{animation:float 3s ease-in-out infinite}
+  .s-paddle-l{animation:paddle 3.6s linear infinite;transform-box:fill-box;transform-origin:center}
+  .s-paddle-r{animation:paddle 3.6s linear infinite reverse;transform-box:fill-box;transform-origin:center}
+  .s-flag{animation:flagwave 1.8s ease-in-out infinite;transform-box:fill-box;transform-origin:0% 50%}
+  .s-cloud{animation:cloud 4.4s ease-in-out infinite}
+  .s-wing-l{animation:wingL 2.4s ease-in-out infinite;transform-box:fill-box;transform-origin:100% 50%}
+  .s-wing-r{animation:wingR 2.4s ease-in-out infinite;transform-box:fill-box;transform-origin:0% 50%}
+  .s-eye{animation:blink 5s infinite;transform-box:fill-box;transform-origin:center}
+
+  @media (prefers-reduced-motion: reduce){
+    *{animation:none !important}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div>
+      <div class="brandline">
+        <div class="mark">
+          <!-- 定稿：B 三叉汇聚（箭头朝内，中心留 6px 负空间） -->
+          <svg viewBox="0 0 64 64" width="26" height="26" aria-hidden="true">
+            <g fill="#3b82f6">
+              <path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/>
+              <path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/>
+              <path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/>
+            </g>
+          </svg>
+        </div>
+        <div>
+          <h1>轻传 · 品牌标识与宠物形象</h1>
+          <div class="sub">三叉交叉箭头 · 三款可换动画宠物 · 跨平台（Windows / macOS / Ubuntu）</div>
+        </div>
+      </div>
+    </div>
+    <nav>
+      <a href="#logo">01 标识</a>
+      <a href="#pets">02 宠物</a>
+      <a href="#ring">03 环形</a>
+      <a href="#tech">04 实现方式</a>
+    </nav>
+  </header>
+
+  <section id="logo">
+    <h2><span class="idx">01</span>标识：三叉交叉箭头</h2>
+    <p class="lead">
+      四个方向都从「三支箭头」出发，区别在交叉关系与动势。请在下面挑一个编号；选定后它会用到
+      托盘图标、窗口图标、宠物环形中心、手机端页面角标。判定标准是<b>缩到 16px 仍能看出三支箭</b>。
+    </p>
+
+    <div class="grid g4">
+
+      <article class="card logo-cell">
+        <div class="logo-stage">
+          <svg viewBox="0 0 64 64">
+            <g fill="#3b82f6">
+              <path d="M32 4 L43 20 L36 20 L36 34 L28 34 L28 20 L21 20 Z"/>
+              <path d="M32 4 L43 20 L36 20 L36 34 L28 34 L28 20 L21 20 Z" transform="rotate(120 32 32)"/>
+              <path d="M32 4 L43 20 L36 20 L36 34 L28 34 L28 20 L21 20 Z" transform="rotate(240 32 32)"/>
+            </g>
+          </svg>
+        </div>
+        <div class="logo-name">A · 三箭风车 <span style="color:#fca5a5;font-weight:400">（已排除）</span></div>
+        <p class="logo-desc">三支箭头向外放射，箭杆在中心交叉。与「回收 / 分享 / 螺旋桨」类符号同构，容易被误认，故不采用。</p>
+      </article>
+
+      <article class="card logo-cell">
+        <div class="logo-stage">
+          <svg viewBox="0 0 64 64">
+            <g fill="#3b82f6">
+              <path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/>
+              <path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/>
+              <path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/>
+            </g>
+          </svg>
+        </div>
+        <div class="logo-name">B · 三叉汇聚</div>
+        <p class="logo-desc">三支箭头朝内收，中心留出 6px 负空间形成六边孔。语义是「两台设备汇到一处」，同类产品里少见。</p>
+        <span class="pick">定稿</span>
+      </article>
+
+      <article class="card logo-cell">
+        <div class="logo-stage">
+          <svg viewBox="0 0 64 64">
+            <g fill="#3b82f6">
+              <path d="M30 6 L41 22 L34.5 22 L34.5 58 L27.5 58 L27.5 22 L21 22 Z"/>
+              <path d="M28 24 L38 34 L33 34 L33 56 L27 56 L27 34 L22 34 Z" transform="rotate(-62 32 40)" opacity=".92"/>
+              <path d="M28 24 L38 34 L33 34 L33 56 L27 56 L27 34 L22 34 Z" transform="rotate(62 32 40)" opacity=".92"/>
+            </g>
+          </svg>
+        </div>
+        <div class="logo-name">C · 三叉束</div>
+        <p class="logo-desc">一支主箭向上，两支斜箭穿过主杆，三支箭头呈扇形散开。动势最强，但 16px 下细节会打架。</p>
+      </article>
+
+      <article class="card logo-cell">
+        <div class="logo-stage">
+          <svg viewBox="0 0 64 64">
+            <g fill="none" stroke="#3b82f6" stroke-width="6" stroke-linecap="round">
+              <g><path d="M15.1 25.8 A18 18 0 0 1 35.1 14.3"/></g>
+              <g transform="rotate(120 32 32)"><path d="M15.1 25.8 A18 18 0 0 1 35.1 14.3"/></g>
+              <g transform="rotate(240 32 32)"><path d="M15.1 25.8 A18 18 0 0 1 35.1 14.3"/></g>
+            </g>
+            <g fill="#3b82f6">
+              <g><path d="M44.0 15.9 L35.9 9.4 L34.3 19.2 Z"/></g>
+              <g transform="rotate(120 32 32)"><path d="M44.0 15.9 L35.9 9.4 L34.3 19.2 Z"/></g>
+              <g transform="rotate(240 32 32)"><path d="M44.0 15.9 L35.9 9.4 L34.3 19.2 Z"/></g>
+            </g>
+          </svg>
+        </div>
+        <div class="logo-name">D · 三箭环流</div>
+        <p class="logo-desc">三支弧箭首尾相追，形成循环。含义偏「双向持续传输」，但与「交叉」略有出入。</p>
+      </article>
+
+    </div>
+
+    <div class="card sizes">
+      <div class="size-item">
+        <svg width="16" height="16" viewBox="0 0 64 64"><g fill="#3b82f6"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g></svg>
+        <span>16 px</span>
+      </div>
+      <div class="size-item">
+        <svg width="24" height="24" viewBox="0 0 64 64"><g fill="#3b82f6"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g></svg>
+        <span>24 px</span>
+      </div>
+      <div class="size-item">
+        <svg width="32" height="32" viewBox="0 0 64 64"><g fill="#3b82f6"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g></svg>
+        <span>32 px</span>
+      </div>
+      <div class="size-item">
+        <svg width="48" height="48" viewBox="0 0 64 64"><g fill="#3b82f6"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g></svg>
+        <span>48 px</span>
+      </div>
+      <div class="size-item">
+        <svg width="96" height="96" viewBox="0 0 64 64"><g fill="#3b82f6"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g></svg>
+        <span>96 px</span>
+      </div>
+      <div style="margin-left:auto;color:var(--muted);font-size:12px">B 方案（定稿）在各尺寸下的实际观感</div>
+    </div>
+
+    <div class="traybar">
+      <svg width="16" height="16" viewBox="0 0 64 64"><g fill="#e8eefc"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g></svg>
+      <svg width="16" height="16" viewBox="0 0 64 64"><g fill="#3b82f6"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g></svg>
+      <svg width="16" height="16" viewBox="0 0 64 64"><g fill="#3b82f6"><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(120 32 32)"/><path d="M32 38 L41 50 L36 50 L36 62 L28 62 L28 50 L23 50 Z" transform="rotate(240 32 32)"/></g><circle cx="48" cy="16" r="7" fill="#ef4444" stroke="#0a0d13" stroke-width="2"/></svg>
+      <span style="font-size:12px;color:#9aa4b5">托盘：普通 / 选中 / 未读红点（深色任务栏）</span>
+      <span class="clock">22:41</span>
+      <span class="win">︿ ﹀ ✕</span>
+    </div>
+  </section>
+
+  <section id="pets">
+    <h2><span class="idx">02</span>宠物：三款内置形象</h2>
+    <p class="lead">
+      三款都按「96×96 桌面实际尺寸」设计，圆润双色、无描边，在深色与浅色桌面上都不糊。
+      每款都带走动即播放的待机循环，并适配「拖动中 / 收到文件 / 有未读」三种状态。
+    </p>
+
+    <div class="grid g3">
+
+      <article class="card pet-card">
+        <div class="pet-stage">
+          <svg class="pet" viewBox="0 0 96 96">
+            <g class="k-tail">
+              <path d="M32 70 C20 76 10 68 8 57 C6 48 11 42 17 44 C23 46 22 55 29 59 Z" fill="#dfa169"/>
+            </g>
+            <g class="k-bob">
+              <ellipse cx="36" cy="84" rx="13" ry="6" fill="#dfa169"/>
+              <ellipse cx="59" cy="84" rx="13" ry="6" fill="#dfa169"/>
+              <path d="M48 38 C62 38 70 50 70 62 C70 76 60 82 48 82 C36 82 26 76 26 62 C26 50 34 38 48 38 Z" fill="#f7cc9d"/>
+              <path d="M47 58 C57 58 63 64 63 71 C63 78 56 80 47 80 C38 80 33 77 33 71 C33 64 39 58 47 58 Z" fill="#3b82f6" opacity=".95"/>
+              <ellipse cx="48" cy="66" rx="6" ry="4" fill="#fff" opacity=".9"/>
+              <rect x="24" y="52" width="9" height="21" rx="4.5" fill="#dfa169" transform="rotate(-12 28 62)"/>
+              <rect x="63" y="52" width="9" height="21" rx="4.5" fill="#dfa169" transform="rotate(12 67 62)"/>
+              <g class="k-ear-l">
+                <ellipse cx="33" cy="17" rx="6.5" ry="12" fill="#f7cc9d" transform="rotate(-18 33 17)"/>
+                <ellipse cx="33" cy="18" rx="3" ry="7" fill="#f2a8a0" opacity=".85" transform="rotate(-18 33 18)"/>
+              </g>
+              <g class="k-ear-r">
+                <ellipse cx="63" cy="17" rx="6.5" ry="12" fill="#f7cc9d" transform="rotate(18 63 17)"/>
+                <ellipse cx="63" cy="18" rx="3" ry="7" fill="#f2a8a0" opacity=".85" transform="rotate(18 63 18)"/>
+              </g>
+              <circle cx="48" cy="33" r="17" fill="#f7cc9d"/>
+              <ellipse cx="48" cy="40" rx="10.5" ry="7" fill="#fff5e8"/>
+              <path d="M48 35.5 L51.6 39 L44.4 39 Z" fill="#5b4636"/>
+              <g class="k-eyes">
+                <circle cx="41" cy="31" r="2.7" fill="#40342b"/>
+                <circle cx="55" cy="31" r="2.7" fill="#40342b"/>
+                <circle cx="41.9" cy="30.1" r=".85" fill="#fff"/>
+                <circle cx="55.9" cy="30.1" r=".85" fill="#fff"/>
+              </g>
+              <ellipse cx="34" cy="39" rx="3.4" ry="2.2" fill="#f08f8f" opacity=".55"/>
+              <ellipse cx="62" cy="39" rx="3.4" ry="2.2" fill="#f08f8f" opacity=".55"/>
+            </g>
+          </svg>
+        </div>
+        <div class="pet-meta">
+          <h3>Q萌袋鼠</h3>
+          <p>暖砂色身体 + 品牌蓝育袋，袋里那团白光就是「有东西进来了」。尾巴随呼吸轻摆，耳朵偶尔抖一下。</p>
+          <div class="tags"><span class="tag">待机：上下呼吸</span><span class="tag">眨眼</span><span class="tag">耳朵抖动</span></div>
+        </div>
+      </article>
+
+      <article class="card pet-card">
+        <div class="pet-stage">
+          <svg class="pet big" viewBox="0 0 96 96">
+            <defs>
+              <linearGradient id="whaleBody" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#2b4a7d"/>
+                <stop offset="1" stop-color="#132444"/>
+              </linearGradient>
+              <linearGradient id="whaleBelly" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#38bdf8" stop-opacity=".55"/>
+                <stop offset="1" stop-color="#22d3ee" stop-opacity=".1"/>
+              </linearGradient>
+            </defs>
+            <g class="w-float">
+              <g class="w-tail">
+                <path d="M78 50 C87 42 94 39 95 44 C94 51 88 56 81 57 Z" fill="#132444"/>
+                <path d="M78 50 C87 58 94 61 95 56 C94 49 88 44 81 43 Z" fill="#1a3059"/>
+              </g>
+              <path d="M12 50 C12 33 30 23 50 23 C69 23 81 34 82 45 C84 58 70 70 47 70 C26 70 12 64 12 50 Z" fill="url(#whaleBody)"/>
+              <path d="M53 24 C57 15 63 13 68 16 C63 20 59 25 57 28 Z" fill="#1a3059"/>
+              <path d="M18 54 C24 65 38 70 48 70 C64 70 77 61 81 47 C69 58 34 62 18 54 Z" fill="url(#whaleBelly)"/>
+              <path d="M16 44 C22 31 36 24 49 24" fill="none" stroke="#22d3ee" stroke-width="1.6" opacity=".45" stroke-linecap="round"/>
+              <ellipse cx="29" cy="43" rx="6.4" ry="7.4" fill="#f8fbff"/>
+              <g class="w-eye">
+                <circle cx="28.4" cy="44" r="3.3" fill="#101d33"/>
+                <circle cx="27.4" cy="42.9" r="1.1" fill="#fff"/>
+              </g>
+              <path d="M22 38.4 C26 36.6 32 36.8 35.6 39" fill="none" stroke="#101d33" stroke-width="2.2" stroke-linecap="round" opacity=".85"/>
+              <ellipse cx="22" cy="53" rx="4" ry="2.4" fill="#22d3ee" opacity=".45"/>
+              <g class="w-b1"><circle cx="44" cy="17" r="2.6" fill="#7dd3fc" opacity=".8"/></g>
+              <g class="w-b2"><circle cx="50" cy="13" r="1.9" fill="#7dd3fc" opacity=".7"/></g>
+              <g class="w-b3"><circle cx="40" cy="11" r="1.4" fill="#a5f3fc" opacity=".65"/></g>
+            </g>
+          </svg>
+        </div>
+        <div class="pet-meta">
+          <h3>潮底巨鲸</h3>
+          <p>深靛鲸身 + 青色荧光腹线，半睁的眼神有点冷，头顶三颗气泡循环上浮——「有数据在往上走」。</p>
+          <div class="tags"><span class="tag">待机：整体漂浮</span><span class="tag">尾鳍摆动</span><span class="tag">气泡上浮</span></div>
+        </div>
+      </article>
+
+      <article class="card pet-card">
+        <div class="pet-stage">
+          <svg class="pet big" viewBox="0 0 96 96">
+            <defs>
+              <linearGradient id="hull" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#d9a06a"/>
+                <stop offset="1" stop-color="#a86a3c"/>
+              </linearGradient>
+            </defs>
+            <g class="s-float">
+              <g class="s-cloud" opacity=".5">
+                <ellipse cx="30" cy="82" rx="14" ry="4.4" fill="#cbd5e1"/>
+                <ellipse cx="62" cy="86" rx="17" ry="4.8" fill="#94a3b8" opacity=".8"/>
+              </g>
+              <g class="s-wing-l">
+                <path d="M34 44 C24 34 16 34 12 40 C18 46 26 50 34 50 Z" fill="#f4e7d3" opacity=".92"/>
+              </g>
+              <g class="s-wing-r">
+                <path d="M62 44 C72 34 80 34 84 40 C78 46 70 50 62 50 Z" fill="#f4e7d3" opacity=".92"/>
+              </g>
+              <path d="M48 20 L48 50" stroke="#8a5a34" stroke-width="2.4" stroke-linecap="round"/>
+              <g class="s-flag">
+                <path d="M48 21 L64 25 L48 30 Z" fill="#3b82f6"/>
+              </g>
+              <path d="M10 58 C22 78 74 78 86 58 L79 50 C62 57 34 57 17 50 Z" fill="url(#hull)"/>
+              <path d="M16 52 C34 59 62 59 80 52" fill="none" stroke="#8a5a34" stroke-width="1.6" opacity=".55"/>
+              <path d="M20 62 C34 70 62 70 76 62" fill="none" stroke="#8a5a34" stroke-width="1.4" opacity=".35"/>
+              <path d="M86 58 C93 53 94 45 90 40 C88 46 85 50 82 52 Z" fill="#b97a4a"/>
+              <g class="s-eye">
+                <ellipse cx="74" cy="55" rx="4.2" ry="4.6" fill="#f8fbff"/>
+                <ellipse cx="82" cy="53" rx="4.2" ry="4.6" fill="#f8fbff"/>
+                <circle cx="75" cy="55.6" r="2.1" fill="#101d33"/>
+                <circle cx="83" cy="53.6" r="2.1" fill="#101d33"/>
+                <circle cx="74.3" cy="54.7" r=".7" fill="#fff"/>
+                <circle cx="82.3" cy="52.7" r=".7" fill="#fff"/>
+              </g>
+              <path d="M66 47 C70 44.6 76 44.2 80 46" fill="none" stroke="#6b4526" stroke-width="1.8" stroke-linecap="round" opacity=".8"/>
+              <g class="s-paddle-l">
+                <circle cx="24" cy="64" r="9.5" fill="#8a5a34" opacity=".35"/>
+                <circle cx="24" cy="64" r="9.5" fill="none" stroke="#6b4526" stroke-width="2"/>
+                <path d="M24 55.5 V72.5 M15.5 64 H32.5" stroke="#f4e7d3" stroke-width="2.4" stroke-linecap="round"/>
+              </g>
+              <g class="s-paddle-r">
+                <circle cx="70" cy="68" r="7.5" fill="#8a5a34" opacity=".35"/>
+                <circle cx="70" cy="68" r="7.5" fill="none" stroke="#6b4526" stroke-width="2"/>
+                <path d="M70 61.5 V74.5 M63.5 68 H76.5" stroke="#f4e7d3" stroke-width="2.2" stroke-linecap="round"/>
+              </g>
+            </g>
+          </svg>
+        </div>
+        <div class="pet-meta">
+          <h3>鲲鹏飞舟</h3>
+          <p>一艘会飞的木头小船：船头有卡通眼睛，两侧飞行桨轮匀速转动，桅杆小旗飘动，船底拖着两团云。</p>
+          <div class="tags"><span class="tag">待机：船身浮沉</span><span class="tag">桨轮旋转</span><span class="tag">旗子飘动</span></div>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <section id="ring">
+    <h2><span class="idx">03</span>环形展开：宠物 + 联系人</h2>
+    <p class="lead">
+      点一下宠物展开 340×340 的透明环，六个常用设备绕在四周；点中间的形象可以在三款宠物间切换（正式版在设置里选，这里只是预览）。
+    </p>
+    <div class="card ringbox">
+      <div class="ring">
+        <div class="seat" style="left:137px;top:0"><div class="av">晓</div>晓伟的 Mac</div>
+        <div class="seat" style="left:264px;top:70px"><div class="av">办</div>办公室 Win</div>
+        <div class="seat" style="left:264px;top:206px"><div class="av">P</div>Pixel 8</div>
+        <div class="seat off" style="left:137px;top:276px"><div class="av">小</div>小周 iPhone</div>
+        <div class="seat" style="left:10px;top:206px"><div class="av">书</div>书房台式</div>
+        <div class="seat off" style="left:10px;top:70px"><div class="av">备</div>备份机</div>
+
+        <div class="center" id="petSwitch" title="点一下切换形象">
+          <svg class="pet-slot" data-pet="kangaroo" viewBox="0 0 96 96" width="96" height="96">
+            <g class="k-tail"><path d="M32 70 C20 76 10 68 8 57 C6 48 11 42 17 44 C23 46 22 55 29 59 Z" fill="#dfa169"/></g>
+            <g class="k-bob">
+              <ellipse cx="36" cy="84" rx="13" ry="6" fill="#dfa169"/>
+              <ellipse cx="59" cy="84" rx="13" ry="6" fill="#dfa169"/>
+              <path d="M48 38 C62 38 70 50 70 62 C70 76 60 82 48 82 C36 82 26 76 26 62 C26 50 34 38 48 38 Z" fill="#f7cc9d"/>
+              <path d="M47 58 C57 58 63 64 63 71 C63 78 56 80 47 80 C38 80 33 77 33 71 C33 64 39 58 47 58 Z" fill="#3b82f6" opacity=".95"/>
+              <ellipse cx="48" cy="66" rx="6" ry="4" fill="#fff" opacity=".9"/>
+              <rect x="24" y="52" width="9" height="21" rx="4.5" fill="#dfa169" transform="rotate(-12 28 62)"/>
+              <rect x="63" y="52" width="9" height="21" rx="4.5" fill="#dfa169" transform="rotate(12 67 62)"/>
+              <g class="k-ear-l"><ellipse cx="33" cy="17" rx="6.5" ry="12" fill="#f7cc9d" transform="rotate(-18 33 17)"/><ellipse cx="33" cy="18" rx="3" ry="7" fill="#f2a8a0" opacity=".85" transform="rotate(-18 33 18)"/></g>
+              <g class="k-ear-r"><ellipse cx="63" cy="17" rx="6.5" ry="12" fill="#f7cc9d" transform="rotate(18 63 17)"/><ellipse cx="63" cy="18" rx="3" ry="7" fill="#f2a8a0" opacity=".85" transform="rotate(18 63 18)"/></g>
+              <circle cx="48" cy="33" r="17" fill="#f7cc9d"/>
+              <ellipse cx="48" cy="40" rx="10.5" ry="7" fill="#fff5e8"/>
+              <path d="M48 35.5 L51.6 39 L44.4 39 Z" fill="#5b4636"/>
+              <g class="k-eyes"><circle cx="41" cy="31" r="2.7" fill="#40342b"/><circle cx="55" cy="31" r="2.7" fill="#40342b"/><circle cx="41.9" cy="30.1" r=".85" fill="#fff"/><circle cx="55.9" cy="30.1" r=".85" fill="#fff"/></g>
+              <ellipse cx="34" cy="39" rx="3.4" ry="2.2" fill="#f08f8f" opacity=".55"/>
+              <ellipse cx="62" cy="39" rx="3.4" ry="2.2" fill="#f08f8f" opacity=".55"/>
+            </g>
+          </svg>
+          <svg class="pet-slot" data-pet="whale" viewBox="0 0 96 96" width="96" height="96" hidden>
+            <g class="w-float">
+              <g class="w-tail"><path d="M78 50 C87 42 94 39 95 44 C94 51 88 56 81 57 Z" fill="#132444"/><path d="M78 50 C87 58 94 61 95 56 C94 49 88 44 81 43 Z" fill="#1a3059"/></g>
+              <path d="M12 50 C12 33 30 23 50 23 C69 23 81 34 82 45 C84 58 70 70 47 70 C26 70 12 64 12 50 Z" fill="#1e3a68"/>
+              <path d="M53 24 C57 15 63 13 68 16 C63 20 59 25 57 28 Z" fill="#1a3059"/>
+              <path d="M18 54 C24 65 38 70 48 70 C64 70 77 61 81 47 C69 58 34 62 18 54 Z" fill="#38bdf8" opacity=".28"/>
+              <path d="M16 44 C22 31 36 24 49 24" fill="none" stroke="#22d3ee" stroke-width="1.6" opacity=".45" stroke-linecap="round"/>
+              <ellipse cx="29" cy="43" rx="6.4" ry="7.4" fill="#f8fbff"/>
+              <g class="w-eye"><circle cx="28.4" cy="44" r="3.3" fill="#101d33"/><circle cx="27.4" cy="42.9" r="1.1" fill="#fff"/></g>
+              <path d="M22 38.4 C26 36.6 32 36.8 35.6 39" fill="none" stroke="#101d33" stroke-width="2.2" stroke-linecap="round" opacity=".85"/>
+              <g class="w-b1"><circle cx="44" cy="17" r="2.6" fill="#7dd3fc" opacity=".8"/></g>
+              <g class="w-b2"><circle cx="50" cy="13" r="1.9" fill="#7dd3fc" opacity=".7"/></g>
+            </g>
+          </svg>
+          <svg class="pet-slot" data-pet="boat" viewBox="0 0 96 96" width="96" height="96" hidden>
+            <g class="s-float">
+              <g class="s-cloud" opacity=".5"><ellipse cx="30" cy="82" rx="14" ry="4.4" fill="#cbd5e1"/><ellipse cx="62" cy="86" rx="17" ry="4.8" fill="#94a3b8" opacity=".8"/></g>
+              <path d="M48 20 L48 50" stroke="#8a5a34" stroke-width="2.4" stroke-linecap="round"/>
+              <g class="s-flag"><path d="M48 21 L64 25 L48 30 Z" fill="#3b82f6"/></g>
+              <path d="M10 58 C22 78 74 78 86 58 L79 50 C62 57 34 57 17 50 Z" fill="#b97a4a"/>
+              <path d="M16 52 C34 59 62 59 80 52" fill="none" stroke="#8a5a34" stroke-width="1.6" opacity=".55"/>
+              <path d="M86 58 C93 53 94 45 90 40 C88 46 85 50 82 52 Z" fill="#b97a4a"/>
+              <g class="s-eye">
+                <ellipse cx="74" cy="55" rx="4.2" ry="4.6" fill="#f8fbff"/>
+                <ellipse cx="82" cy="53" rx="4.2" ry="4.6" fill="#f8fbff"/>
+                <circle cx="75" cy="55.6" r="2.1" fill="#101d33"/>
+                <circle cx="83" cy="53.6" r="2.1" fill="#101d33"/>
+              </g>
+              <g class="s-paddle-l"><circle cx="24" cy="64" r="9.5" fill="none" stroke="#6b4526" stroke-width="2"/><path d="M24 55.5 V72.5 M15.5 64 H32.5" stroke="#f4e7d3" stroke-width="2.4" stroke-linecap="round"/></g>
+              <g class="s-paddle-r"><circle cx="70" cy="68" r="7.5" fill="none" stroke="#6b4526" stroke-width="2"/><path d="M70 61.5 V74.5 M63.5 68 H76.5" stroke="#f4e7d3" stroke-width="2.2" stroke-linecap="round"/></g>
+            </g>
+          </svg>
+        </div>
+      </div>
+      <div class="hint">点中间的宠物切换形象 · 头像灰掉的表示当前离线</div>
+    </div>
+  </section>
+
+  <section id="tech">
+    <h2><span class="idx">04</span>动画怎么做（会影响包体与清晰度）</h2>
+    <p class="lead">三款形象都是矢量 + 程序化动画，不是 GIF 或序列帧。下面是两种做法的实际取舍，我推荐左边。</p>
+    <div class="tech">
+      <div class="row">
+        <div class="k">推荐</div>
+        <div class="v">
+          <b>矢量程序化</b> <span class="badge">体积 ~0 KB</span><br>
+          形象用 iced canvas 的路径绘制，呼吸/眨眼/旋转由时间驱动。任意 DPI 都清晰，换配色只改常量，三款共用一个动画调度器。
+          <br><span style="color:#8b98ab">代价：需要逐帧算出每块的位移，代码量比贴图多。</span>
+        </div>
+      </div>
+      <div class="row">
+        <div class="k">备选</div>
+        <div class="v">
+          <b>序列帧贴图</b> <span class="badge warn">+1.5～4 MB</span><br>
+          离线把上面这些 SVG 渲染成 24 帧 PNG 拼图，运行时按帧切。美术可替换性强。
+          <br><span style="color:#8b98ab">代价：包体变大，150% 缩放会略糊，改配色要重新出图。</span>
+        </div>
+      </div>
+    </div>
+    <p class="lead" style="margin-top:18px">
+      跨平台说明：透明宠物窗在 Windows / macOS 原生支持；Ubuntu 需合成器（GNOME/KDE 默认都有），
+      X11 无合成器时会自动降级为「不透明小圆窗」。托盘在 Ubuntu 走 StatusNotifier（GNOME 需装 AppIndicator 扩展），
+      拿不到就退化成托盘不可用、只能靠快捷键唤起面板。
+    </p>
+  </section>
+
+  <footer>轻传 · 品牌与形象提案 · 2026-12-02</footer>
+</div>
+
+<script>
+  (function () {
+    var slots = document.querySelectorAll('.pet-slot');
+    var order = ['kangaroo', 'whale', 'boat'];
+    var index = 0;
+    var switchEl = document.getElementById('petSwitch');
+    if (!switchEl || !slots.length) return;
+    switchEl.addEventListener('click', function () {
+      index = (index + 1) % order.length;
+      slots.forEach(function (slot) {
+        slot.hidden = slot.getAttribute('data-pet') !== order[index];
+      });
+    });
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "轻传",
+  "id": "com.qingchuan.local-sender",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "Root",
+  "window": {
+    "defaultSize": { "width": 300, "height": 380 },
+    "transparent": true,
+    "frame": "none",
+    "titleBar": { "style": "hidden" },
+    "shadow": false,
+    "level": "floating"
+  }
+}

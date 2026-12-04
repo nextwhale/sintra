@@ -1,0 +1,5 @@
+# 本机默认工具链已是 stable-x86_64-pc-windows-gnu，不再强制 target，
+# 以免 macOS / Ubuntu 上被强制交叉编译。
+# 若某台 Windows 机器的默认工具链切到了 MSVC，用
+#   cargo build --target x86_64-pc-windows-gnu
+# 覆盖即可。

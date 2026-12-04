@@ -1,0 +1,32 @@
+[package]
+name = "ls-app"
+description = "内网互传托盘工具（NSH 原生界面）"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[[bin]]
+name = "local-sender-nsh"
+path = "src/main.rs"
+
+[dependencies]
+ls-core = { path = "../ls-core" }
+env_logger = "0.11"
+log = "0.4"
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-core = "0.8.0"
+nsh-base = "0.8.0"
+nsh-platform-windows = { version = "0.8.0", default-features = false }
+# 桌宠分层窗口的逐像素 alpha 光栅化
+tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+# 环形里联系人头像的首字符（CJK 需要系统字体）
+swash = "0.2"
+# 原生「选择文件」对话框
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
+] }

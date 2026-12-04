@@ -1,0 +1,9 @@
+//! 网络内核：发现、传输、信任、会话持久化。本阶段做了发现、传输与设置存储。
+pub mod contacts;
+pub mod discovery;
+pub mod i18n;
+pub mod naming;
+pub mod settings;
+pub mod transfer;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

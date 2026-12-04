@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>轻传 · 界面方案图鉴</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;
+    background:#0a0c11;color:#e8ecf3;padding:36px 28px 72px;
+    -webkit-font-smoothing:antialiased;
+  }
+  .page-head{max-width:1500px;margin:0 auto 34px}
+  .page-head h1{font-size:22px;font-weight:700;letter-spacing:.5px}
+  .page-head h1 small{font-size:12.5px;font-weight:400;color:#7c8798;margin-left:10px;letter-spacing:0}
+  .page-head p{margin-top:10px;font-size:12.5px;color:#8b95a6;line-height:1.8}
+  .page-head b{color:#cfd7e4}
+
+  h2.sec{max-width:1500px;margin:52px auto 6px;font-size:15px;font-weight:700;letter-spacing:.6px;
+    display:flex;align-items:center;gap:10px}
+  h2.sec em{font-style:normal;font-size:11.5px;font-weight:400;color:#6d7787;letter-spacing:0}
+  h2.sec:before{content:"";width:3px;height:15px;border-radius:2px;background:#3b82f6}
+  .sec-sub{max-width:1500px;margin:0 auto 22px;font-size:12px;color:#7c8798;line-height:1.75}
+
+  .row{max-width:1500px;margin:0 auto;display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start}
+
+  .cell{background:#12151c;border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:14px;
+    transition:.18s}
+  .cell:hover{border-color:rgba(59,130,246,.45);transform:translateY(-2px)}
+  .cell .title{display:flex;align-items:baseline;gap:8px;padding:2px 4px 12px}
+  .cell .title b{font-size:13px}
+  .cell .title span{font-size:11px;color:#6d7787}
+  .cell .desc{padding:12px 4px 2px;font-size:11.5px;color:#8b95a6;line-height:1.7}
+  .cell .desc b{color:#c9d2e0}
+
+  /* 迷你桌面画布 */
+  .canvas{position:relative;border-radius:12px;overflow:hidden;
+    display:flex;align-items:center;justify-content:center;
+    background:
+      radial-gradient(420px 300px at 16% 12%,rgba(59,130,246,.24),transparent 64%),
+      radial-gradient(380px 280px at 84% 82%,rgba(139,92,246,.2),transparent 62%),
+      linear-gradient(160deg,#12161f,#0a0c11 62%,#0d1016);}
+  .canvas:after{content:"";position:absolute;inset:0;pointer-events:none;
+    background-image:radial-gradient(rgba(255,255,255,.05) 1px,transparent 1px);
+    background-size:22px 22px;opacity:.55}
+  .canvas > *{position:relative;z-index:2}
+
+  /* ---------- 主题（作用域化，不再是 body 级） ---------- */
+  .t-glass{
+    --surface:rgba(22,25,32,.76);--surface-2:rgba(255,255,255,.075);--surface-3:rgba(255,255,255,.13);
+    --text:#f3f6fb;--dim:#9aa4b5;--border:rgba(255,255,255,.13);
+    --r-panel:22px;--r-item:14px;
+    --shadow:0 22px 54px rgba(0,0,0,.48),0 2px 8px rgba(0,0,0,.3);
+    --blur:blur(24px) saturate(150%);
+  }
+  .t-solid{
+    --surface:#fff;--surface-2:#f3f4f6;--surface-3:#e8eaee;
+    --text:#131722;--dim:#727b8a;--border:#e4e7ec;
+    --r-panel:12px;--r-item:9px;
+    --shadow:0 14px 32px rgba(15,20,30,.28),0 1px 2px rgba(15,20,30,.14);
+    --blur:none;
+  }
+  .t-soft{
+    --surface:#fff;--surface-2:#f6f4ff;--surface-3:#ece7ff;
+    --text:#221d33;--dim:#7c7693;--border:#ece6fb;
+    --r-panel:30px;--r-item:18px;
+    --shadow:0 26px 56px rgba(88,60,190,.3),0 4px 14px rgba(88,60,190,.16);
+    --blur:none;
+  }
+  :root{--accent:#3b82f6;--accent-strong:#2563eb;--accent-soft:rgba(59,130,246,.16);
+    --danger:#ef4444;}
+
+  /* ---------- 通用件 ---------- */
+  .avatar{width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-size:14px;font-weight:700;color:#fff;flex:none;position:relative;
+    background:linear-gradient(140deg,#5b9bff,#3b6fe0)}
+  .avatar.sm{width:32px;height:32px;font-size:12px}
+  .avatar.lg{width:46px;height:46px;font-size:16px}
+  .avatar .plat{position:absolute;right:-3px;bottom:-3px;width:16px;height:16px;border-radius:50%;
+    background:#0d1016;border:2px solid rgba(255,255,255,.85);display:flex;align-items:center;justify-content:center;
+    font-size:8px;color:#fff;font-weight:700}
+  .t-solid .avatar .plat,.t-soft .avatar .plat{border-color:#fff}
+  .a1{background:linear-gradient(140deg,#f472b6,#db2777)}
+  .a2{background:linear-gradient(140deg,#38bdf8,#0284c7)}
+  .a3{background:linear-gradient(140deg,#4ade80,#16a34a)}
+  .a4{background:linear-gradient(140deg,#fbbf24,#d97706)}
+  .a5{background:linear-gradient(140deg,#a78bfa,#7c3aed)}
+  .a6{background:linear-gradient(140deg,#94a3b8,#475569)}
+  .grow{flex:1;min-width:0}
+
+  .btn{font-family:inherit;font-size:12.5px;border-radius:9px;padding:7px 14px;cursor:pointer;
+    border:1px solid var(--border);background:var(--surface-2);color:var(--text);transition:.14s}
+  .btn:hover{filter:brightness(1.14)}
+  .btn.primary{background:var(--accent);border-color:transparent;color:#fff;font-weight:600}
+  .btn.ghost{background:transparent}
+  .btn.sm{padding:5px 10px;font-size:11.5px}
+
+  /* ---------- 托盘面板 ---------- */
+  .panel{width:300px;height:380px;
+    background:var(--surface);border:1px solid var(--border);border-radius:var(--r-panel);
+    box-shadow:var(--shadow);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+    display:flex;flex-direction:column;overflow:hidden;color:var(--text)}
+  .panel-head{display:flex;align-items:center;gap:6px;padding:12px 12px 8px}
+  .tabs{display:flex;gap:4px;background:var(--surface-2);padding:3px;border-radius:calc(var(--r-item) - 2px);flex:1}
+  .tab{font-family:inherit;flex:1;font-size:12px;padding:6px 0;border:0;border-radius:calc(var(--r-item) - 4px);
+    background:transparent;color:var(--dim);cursor:pointer;transition:.14s}
+  .tab.active{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.16)}
+  .panel-body{padding:4px 12px 12px;flex:1;overflow:hidden;display:flex;flex-direction:column;gap:10px}
+  .panel-title{font-size:11px;color:var(--dim);letter-spacing:.3px}
+
+  .pending{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:var(--r-item);
+    background:var(--accent-soft);border:1px solid rgba(59,130,246,.28)}
+  .pending b{display:block;font-size:12.5px}
+  .pending span{font-size:11px;color:var(--dim)}
+
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+  .cellitem{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px 9px;
+    border-radius:var(--r-item);cursor:pointer;transition:.14s}
+  .cellitem:hover{background:var(--surface-2)}
+  .cellitem .name{font-size:11px;color:var(--text);max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cellitem.off{opacity:.4}
+
+  .panel-foot{margin-top:auto;display:flex;gap:8px;align-items:center;padding-top:8px;border-top:1px solid var(--border)}
+  .panel-foot .me{font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* 二维码 */
+  .qr-wrap{display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:6px}
+  .qr{width:186px;height:186px;background:#fff;border-radius:14px;padding:10px;
+    display:grid;grid-template-columns:repeat(25,1fr);grid-template-rows:repeat(25,1fr)}
+  .qr i{background:#fff}
+  .qr i.on{background:#111}
+  .qr-cap{font-size:12px;color:var(--dim);text-align:center;line-height:1.6}
+  .qr-cap b{color:var(--text);font-size:13px;display:block;margin-bottom:2px}
+  .link-row{display:flex;gap:6px;width:100%}
+  .link{flex:1;font-size:10.5px;color:var(--dim);background:var(--surface-2);border-radius:9px;
+    padding:7px 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--border)}
+
+  /* 设置 */
+  .rows{display:flex;flex-direction:column;gap:2px}
+  .row2{display:flex;align-items:center;gap:9px;padding:8px 4px;border-radius:10px}
+  .row2:hover{background:var(--surface-2)}
+  .row2 .k{font-size:12px;color:var(--text);flex:1}
+  .row2 .v{font-size:11.5px;color:var(--dim);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .switch{width:34px;height:20px;border-radius:20px;background:var(--surface-3);position:relative;flex:none}
+  .switch:after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;
+    background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+  .switch.on{background:var(--accent)}
+  .switch.on:after{left:16px}
+  .sub-note{font-size:10.5px;color:var(--dim);padding:2px 4px 6px}
+
+  /* ---------- 聊天窗 ---------- */
+  .chat{width:400px;height:460px;
+    background:var(--surface);border:1px solid var(--border);border-radius:var(--r-panel);
+    box-shadow:var(--shadow);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+    display:flex;flex-direction:column;overflow:hidden;color:var(--text);position:relative}
+  .chat-head{display:flex;align-items:center;gap:9px;padding:11px 12px;border-bottom:1px solid var(--border)}
+  .chat-head b{display:block;font-size:13px}
+  .chat-head span{font-size:10.5px;color:var(--dim)}
+  .burn-chip{font-family:inherit;font-size:10.5px;padding:5px 9px;border-radius:20px;
+    border:1px solid rgba(239,68,68,.4);background:rgba(239,68,68,.14);color:#ff8f8f;white-space:nowrap}
+  .t-solid .burn-chip,.t-soft .burn-chip{color:#dc2626;background:rgba(239,68,68,.09)}
+
+  .chat-body{flex:1;padding:12px;display:flex;flex-direction:column;gap:9px;overflow:hidden}
+  .msg{max-width:76%;font-size:12.5px;line-height:1.5;padding:8px 12px;border-radius:14px}
+  .msg.in{background:var(--surface-2);align-self:flex-start;border-bottom-left-radius:5px}
+  .msg.out{background:var(--accent);color:#fff;align-self:flex-end;border-bottom-right-radius:5px}
+  .msg.file{display:flex;align-items:center;gap:9px;width:74%}
+  .msg.file .fname{font-size:12px;font-weight:600;display:block}
+  .msg.file .fmeta{font-size:10.5px;opacity:.78}
+  .msg.burning{background:rgba(239,68,68,.12);border:1px dashed rgba(239,68,68,.42)}
+  .msg .timer{font-size:10px;color:#ff8f8f;margin-left:6px;font-variant-numeric:tabular-nums}
+  .t-solid .msg .timer,.t-soft .msg .timer{color:#dc2626}
+  .bar{height:3px;border-radius:3px;background:rgba(255,255,255,.3);margin-top:6px;overflow:hidden}
+  .bar i{display:block;height:100%;width:62%;background:#fff;border-radius:3px}
+
+  .drop-hint{margin:0 12px 8px;font-size:11px;color:var(--dim);text-align:center;
+    padding:7px;border:1px dashed var(--border);border-radius:10px}
+  .chat-input{padding:10px 12px 12px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:center}
+  .field{flex:1;display:flex;align-items:center;gap:7px;background:var(--surface-2);
+    border:1px solid var(--border);border-radius:11px;padding:9px 11px}
+  .field span{font-size:12.5px;color:var(--dim)}
+
+  .burn-menu{position:absolute;right:10px;top:52px;width:172px;background:var(--surface);
+    border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:5px;
+    backdrop-filter:var(--blur);z-index:5}
+  .burn-menu .hd{font-size:10px;color:var(--dim);padding:6px 10px 4px;line-height:1.5}
+  .burn-menu .mi{font-size:12px;padding:6px 10px;border-radius:8px;color:var(--text);
+    display:flex;justify-content:space-between}
+  .burn-menu .mi:hover{background:var(--surface-2)}
+  .burn-menu .mi.sel{color:var(--accent);font-weight:600}
+
+  /* ---------- 接收卡片 / 托盘菜单 ---------- */
+  .incoming{width:364px;background:var(--surface);border:1px solid var(--border);
+    border-radius:calc(var(--r-panel) - 6px);box-shadow:var(--shadow);backdrop-filter:var(--blur);
+    padding:12px 13px;display:flex;align-items:center;gap:10px;color:var(--text)}
+  .incoming b{display:block;font-size:12.5px}
+  .incoming span{display:block;font-size:11px;color:var(--dim)}
+  .incoming .acts{display:flex;flex-direction:column;gap:5px}
+
+  .tray-menu{width:196px;background:var(--surface);border:1px solid var(--border);
+    border-radius:calc(var(--r-panel) - 6px);box-shadow:var(--shadow);backdrop-filter:var(--blur);
+    padding:6px;color:var(--text)}
+  .mi2{font-size:12px;padding:8px 10px;border-radius:8px;display:flex;justify-content:space-between}
+  .mi2:hover{background:var(--surface-2)}
+  .mi2 .check{color:var(--accent);font-weight:700}
+  .sep{height:1px;background:var(--border);margin:5px 8px}
+
+  /* ---------- 宠物 ---------- */
+  .pet-scene{width:340px;height:340px;display:flex;align-items:center;justify-content:center}
+  .pet{width:96px;height:96px;position:relative;filter:drop-shadow(0 12px 26px rgba(0,0,0,.5))}
+  .pet svg{width:100%;height:100%;display:block}
+  .pet .dot{position:absolute;right:-2px;top:-2px;width:20px;height:20px;border-radius:50%;
+    background:var(--danger);border:3px solid #e9eef8}
+  .ring{position:absolute;left:50%;top:50%;width:330px;height:330px;transform:translate(-50%,-50%)}
+  .ring:before{content:"";position:absolute;inset:28px;border-radius:50%;
+    border:1px dashed rgba(255,255,255,.16)}
+  .ring-item{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px 0 0 -31px;
+    display:flex;flex-direction:column;align-items:center;gap:4px;
+    transform:translate(var(--x),var(--y))}
+  .ring-item .name{font-size:10.5px;color:#cfd7e4;white-space:nowrap;
+    background:rgba(12,15,20,.6);padding:2px 7px;border-radius:8px}
+  .ring-item .avatar{width:54px;height:54px;font-size:17px;border:2.5px solid rgba(255,255,255,.92)}
+  .ring-item.hot .avatar{outline:3px solid var(--accent);outline-offset:2px}
+  .drag-ghost{position:absolute;display:flex;align-items:center;gap:8px;
+    background:rgba(20,24,32,.94);border:1px solid rgba(255,255,255,.18);border-radius:12px;
+    padding:8px 12px;font-size:12px;box-shadow:0 16px 36px rgba(0,0,0,.55)}
+  .file-ico{width:24px;height:30px;border-radius:4px;background:rgba(255,255,255,.16)}
+  .pet-tb{display:flex;align-items:center;gap:10px;margin-top:12px;padding:7px 12px;
+    border-radius:10px;background:rgba(14,17,23,.9);border:1px solid rgba(255,255,255,.08)}
+  .pet-tb .clock{font-size:10px;color:#aab3c2;line-height:1.3;text-align:right}
+  .tray-ico{width:18px;height:18px;position:relative;display:flex;align-items:center;justify-content:center}
+  .tray-ico svg{width:18px;height:18px}
+  .tray-ico .dot2{position:absolute;right:-3px;top:-3px;width:8px;height:8px;border-radius:50%;
+    background:var(--danger);border:1.5px solid #0e1117}
+
+  .legend{max-width:1500px;margin:26px auto 0;font-size:11.5px;color:#78829;line-height:1.9;color:#7c8798}
+  .kbd{display:inline-block;background:rgba(255,255,255,.08);border-radius:5px;padding:1px 6px;
+    font-size:10.5px;color:#cfd7e4}
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>轻传 · 界面方案图鉴 <small>静态展示，全部平铺，不需要点任何按钮</small></h1>
+  <p>
+    这是<b>托盘 + 桌面宠物</b>形态的完整视觉方案。下面三块：<b>一、三种视觉风格</b>（同一个面板画三种样子）、
+    <b>二、宠物形态</b>（含拖拽发送时的环形展开）、<b>三、各界面状态</b>（头像网格 / 二维码 / 设置 / 聊天 / 接收卡片 / 托盘菜单）。
+    <br>如果之前打开旧版本看到的是空白或点了没反应，那是旧文件，请强制刷新：<span class="kbd">Ctrl + F5</span>
+  </p>
+</div>
+
+<!-- ============ 一、三种风格 ============ -->
+<h2 class="sec">一、三种视觉风格 <em>同一个面板的三种做法，选一个</em></h2>
+<div class="sec-sub">三份内容完全一样，只有形状、材质、投影不同。手机端 H5 会沿用你选中的这套视觉语言。</div>
+
+<div class="row">
+
+  <div class="cell">
+    <div class="title"><b>① 玻璃极简</b><span>磨砂半透明 · 大圆角 · 无描边</span></div>
+    <div class="canvas t-glass" style="width:340px;height:420px">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="tabs"><button class="tab active">头像</button><button class="tab">二维码</button><button class="tab">设置</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="pending">
+            <div class="avatar sm a1">晓</div>
+            <div class="grow"><b>晓伟的 MacBook</b><span>3 个文件 · 24.6 MB</span></div>
+            <button class="btn ghost sm">拒</button>
+            <button class="btn primary sm">收</button>
+          </div>
+          <div class="panel-title">附近设备 · 5</div>
+          <div class="grid3">
+            <div class="cellitem"><div class="avatar lg a1">晓<i class="plat">M</i></div><div class="name">晓伟的 MacBook</div></div>
+            <div class="cellitem"><div class="avatar lg a2">办<i class="plat">W</i></div><div class="name">办公室 Windows</div></div>
+            <div class="cellitem"><div class="avatar lg a3">周<i class="plat">i</i></div><div class="name">小周的 iPhone</div></div>
+            <div class="cellitem"><div class="avatar lg a4">P8<i class="plat">A</i></div><div class="name">Pixel 8</div></div>
+            <div class="cellitem"><div class="avatar lg a5">会<i class="plat">L</i></div><div class="name">会议室主机</div></div>
+            <div class="cellitem off"><div class="avatar lg a6">库<i class="plat">W</i></div><div class="name">仓库电脑</div></div>
+          </div>
+        </div>
+        <div class="panel-foot"><span class="me">ASHLEY-S911HIA · 192.168.1.7</span></div>
+      </div>
+    </div>
+    <div class="desc">质感最好，放任何壁纸上都不脏。<b>代价</b>：依赖 GPU 模糊合成，老机器会掉帧。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>② 实心卡片</b><span>纯底 + 细描边 · 小圆角</span></div>
+    <div class="canvas t-solid" style="width:340px;height:420px">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="tabs"><button class="tab active">头像</button><button class="tab">二维码</button><button class="tab">设置</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="pending">
+            <div class="avatar sm a1">晓</div>
+            <div class="grow"><b>晓伟的 MacBook</b><span>3 个文件 · 24.6 MB</span></div>
+            <button class="btn ghost sm">拒</button>
+            <button class="btn primary sm">收</button>
+          </div>
+          <div class="panel-title">附近设备 · 5</div>
+          <div class="grid3">
+            <div class="cellitem"><div class="avatar lg a1">晓<i class="plat">M</i></div><div class="name">晓伟的 MacBook</div></div>
+            <div class="cellitem"><div class="avatar lg a2">办<i class="plat">W</i></div><div class="name">办公室 Windows</div></div>
+            <div class="cellitem"><div class="avatar lg a3">周<i class="plat">i</i></div><div class="name">小周的 iPhone</div></div>
+            <div class="cellitem"><div class="avatar lg a4">P8<i class="plat">A</i></div><div class="name">Pixel 8</div></div>
+            <div class="cellitem"><div class="avatar lg a5">会<i class="plat">L</i></div><div class="name">会议室主机</div></div>
+            <div class="cellitem off"><div class="avatar lg a6">库<i class="plat">W</i></div><div class="name">仓库电脑</div></div>
+          </div>
+        </div>
+        <div class="panel-foot"><span class="me">ASHLEY-S911HIA · 192.168.1.7</span></div>
+      </div>
+    </div>
+    <div class="desc">最接近 Windows 原生，最稳最省资源。<b>代价</b>：个性弱，像个普通工具。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>③ 圆润柔和</b><span>大圆角 · 柔和投影</span></div>
+    <div class="canvas t-soft" style="width:340px;height:420px">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="tabs"><button class="tab active">头像</button><button class="tab">二维码</button><button class="tab">设置</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="pending">
+            <div class="avatar sm a1">晓</div>
+            <div class="grow"><b>晓伟的 MacBook</b><span>3 个文件 · 24.6 MB</span></div>
+            <button class="btn ghost sm">拒</button>
+            <button class="btn primary sm">收</button>
+          </div>
+          <div class="panel-title">附近设备 · 5</div>
+          <div class="grid3">
+            <div class="cellitem"><div class="avatar lg a1">晓<i class="plat">M</i></div><div class="name">晓伟的 MacBook</div></div>
+            <div class="cellitem"><div class="avatar lg a2">办<i class="plat">W</i></div><div class="name">办公室 Windows</div></div>
+            <div class="cellitem"><div class="avatar lg a3">周<i class="plat">i</i></div><div class="name">小周的 iPhone</div></div>
+            <div class="cellitem"><div class="avatar lg a4">P8<i class="plat">A</i></div><div class="name">Pixel 8</div></div>
+            <div class="cellitem"><div class="avatar lg a5">会<i class="plat">L</i></div><div class="name">会议室主机</div></div>
+            <div class="cellitem off"><div class="avatar lg a6">库<i class="plat">W</i></div><div class="name">仓库电脑</div></div>
+          </div>
+        </div>
+        <div class="panel-foot"><span class="me">ASHLEY-S911HIA · 192.168.1.7</span></div>
+      </div>
+    </div>
+    <div class="desc">亲和力最强，和"桌面宠物"的气质最搭。<b>代价</b>：商务场景略软。</div>
+  </div>
+
+</div>
+
+<!-- ============ 二、宠物 ============ -->
+<h2 class="sec">二、桌面宠物 <em>三个形态，以及拖拽发送时的样子</em></h2>
+<div class="sec-sub">
+  左边三个是宠物本体（96×96），右边一个是"把文件拖到宠物上不松手"时展开的联系人环——拖到哪个头像上松手就发给谁。
+</div>
+
+<div class="row">
+
+  <div class="cell">
+    <div class="title"><b>① 圆脸箭头</b><span>和托盘图标同一个图形</span></div>
+    <div class="canvas" style="width:220px;height:220px">
+      <div class="pet">
+        <svg viewBox="0 0 96 96">
+          <defs><linearGradient id="ga" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#fff" stop-opacity=".22"/>
+            <stop offset="1" stop-color="#000" stop-opacity=".16"/></linearGradient></defs>
+          <circle cx="48" cy="48" r="43" fill="#3b82f6"/>
+          <circle cx="48" cy="48" r="43" fill="url(#ga)"/>
+          <path d="M48 26 L60 42 H52 V64 H44 V42 H36 Z" fill="#fff"/>
+        </svg>
+        <i class="dot"></i>
+      </div>
+    </div>
+    <div class="desc">品牌统一，缩到 96px 仍然清楚。<b>推荐</b>。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>② 小方块</b><span>方屏 + 眼睛</span></div>
+    <div class="canvas" style="width:220px;height:220px">
+      <div class="pet">
+        <svg viewBox="0 0 96 96">
+          <defs><linearGradient id="gb" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#fff" stop-opacity=".24"/>
+            <stop offset="1" stop-color="#000" stop-opacity=".18"/></linearGradient></defs>
+          <rect x="12" y="16" width="72" height="64" rx="20" fill="#3b82f6"/>
+          <rect x="12" y="16" width="72" height="64" rx="20" fill="url(#gb)"/>
+          <rect x="27" y="32" width="42" height="26" rx="10" fill="#0e1a2f"/>
+          <circle cx="40" cy="45" r="4" fill="#7dd3fc"/>
+          <circle cx="56" cy="45" r="4" fill="#7dd3fc"/>
+          <rect x="38" y="66" width="20" height="5" rx="2.5" fill="#fff" opacity=".85"/>
+        </svg>
+        <i class="dot"></i>
+      </div>
+    </div>
+    <div class="desc">可爱但不幼稚，适合"工具 + 一点玩心"。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>③ 豆豆脸</b><span>纯表情</span></div>
+    <div class="canvas" style="width:220px;height:220px">
+      <div class="pet">
+        <svg viewBox="0 0 96 96">
+          <defs><linearGradient id="gc" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#fff" stop-opacity=".26"/>
+            <stop offset="1" stop-color="#000" stop-opacity=".14"/></linearGradient></defs>
+          <circle cx="48" cy="48" r="43" fill="#3b82f6"/>
+          <circle cx="48" cy="48" r="43" fill="url(#gc)"/>
+          <circle cx="37" cy="43" r="5.5" fill="#0b1a33"/>
+          <circle cx="59" cy="43" r="5.5" fill="#0b1a33"/>
+          <path d="M37 58 q11 9 22 0" stroke="#0b1a33" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+          <circle cx="30" cy="55" r="6" fill="#fff" opacity=".22"/>
+          <circle cx="66" cy="55" r="6" fill="#fff" opacity=".22"/>
+        </svg>
+        <i class="dot"></i>
+      </div>
+    </div>
+    <div class="desc">最"宠物"、最亲切。<b>代价</b>：和托盘图标不是同一图形。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>拖拽展开环形</b><span>拖着文件悬停在宠物上</span></div>
+    <div class="canvas" style="width:340px;height:340px">
+      <div class="pet-scene">
+        <div class="ring">
+          <div class="ring-item hot" style="--x:-128px;--y:-54px">
+            <div class="avatar a1" style="width:54px;height:54px;font-size:17px;border:2.5px solid rgba(255,255,255,.92)">晓</div>
+            <div class="name">晓伟</div>
+          </div>
+          <div class="ring-item" style="--x:6px;--y:-136px">
+            <div class="avatar a2" style="width:54px;height:54px;font-size:17px;border:2.5px solid rgba(255,255,255,.92)">办</div>
+            <div class="name">办公室</div>
+          </div>
+          <div class="ring-item" style="--x:128px;--y:-54px">
+            <div class="avatar a3" style="width:54px;height:54px;font-size:17px;border:2.5px solid rgba(255,255,255,.92)">周</div>
+            <div class="name">小周</div>
+          </div>
+          <div class="ring-item" style="--x:100px;--y:100px">
+            <div class="avatar a4" style="width:54px;height:54px;font-size:17px;border:2.5px solid rgba(255,255,255,.92)">P8</div>
+            <div class="name">Pixel 8</div>
+          </div>
+          <div class="ring-item" style="--x:-100px;--y:100px">
+            <div class="avatar a5" style="width:54px;height:54px;font-size:17px;border:2.5px solid rgba(255,255,255,.92)">会</div>
+            <div class="name">会议室</div>
+          </div>
+        </div>
+        <div class="pet">
+          <svg viewBox="0 0 96 96">
+            <circle cx="48" cy="48" r="43" fill="#3b82f6"/>
+            <path d="M48 26 L60 42 H52 V64 H44 V42 H36 Z" fill="#fff"/>
+          </svg>
+          <i class="dot"></i>
+        </div>
+      </div>
+      <div class="drag-ghost" style="left:22px;top:26px">
+        <div class="file-ico"></div><span>季度复盘.pptx</span>
+      </div>
+    </div>
+    <div class="desc">高亮的那台就是当前悬停目标，松手即发。单击宠物也能展开这个环。</div>
+  </div>
+
+</div>
+
+<!-- ============ 三、各界面状态 ============ -->
+<h2 class="sec">三、各界面状态 <em>托盘面板的三个页、聊天窗、接收卡片、托盘菜单</em></h2>
+<div class="sec-sub">下面统一用「玻璃极简」渲染；换风格只是换材质，结构与文案不变。</div>
+
+<div class="row">
+
+  <div class="cell">
+    <div class="title"><b>面板 · 二维码</b><span>手机扫码即用</span></div>
+    <div class="canvas t-glass" style="width:330px;height:420px">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="tabs"><button class="tab">头像</button><button class="tab active">二维码</button><button class="tab">设置</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="qr-wrap">
+            <div class="qr" id="qr1"></div>
+            <div class="qr-cap"><b>手机扫码即可互传</b>不用装 App，扫完直接收发文件</div>
+            <div class="link-row">
+              <div class="link">http://192.168.1.7:39281/m</div>
+              <button class="btn sm">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="desc">手机浏览器打开就是收发页，零安装。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>面板 · 设置</b><span>一屏放得下，不折叠</span></div>
+    <div class="canvas t-glass" style="width:330px;height:420px">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="tabs"><button class="tab">头像</button><button class="tab">二维码</button><button class="tab active">设置</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="rows">
+            <div class="row2"><span class="k">本机名称</span><span class="v">ASHLEY-S911HIA</span></div>
+            <div class="row2"><span class="k">接收文件夹</span><span class="v">下载\轻传</span></div>
+            <div class="row2"><span class="k">桌面宠物</span><span class="switch on"></span></div>
+            <div class="row2"><span class="k">深色外观</span><span class="switch"></span></div>
+          </div>
+          <div class="panel-title">网段</div>
+          <div class="sub-note">勾选的网段会自动搜索对端，默认全选内网</div>
+          <div class="rows">
+            <div class="row2"><span class="k">192.168.1.0/24</span><span class="switch on"></span></div>
+            <div class="row2"><span class="k">10.8.0.0/24</span><span class="switch on"></span></div>
+            <div class="row2"><span class="k">172.20.10.0/24</span><span class="switch"></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="desc">已信任设备的管理入口放在这里，列表里可移除。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>聊天窗</b><span>存历史 + 阅后即焚</span></div>
+    <div class="canvas t-glass" style="width:420px;height:480px">
+      <div class="chat">
+        <div class="chat-head">
+          <div class="avatar sm a1">晓</div>
+          <div class="grow"><b>晓伟的 MacBook</b><span>在线 · 192.168.1.23</span></div>
+          <div class="burn-chip">🔥 5 分钟</div>
+        </div>
+        <div class="chat-body">
+          <div class="msg in">会议室改到 3 楼，你看到了吗</div>
+          <div class="msg out">看到了，我把纪要整理完发你</div>
+          <div class="msg out file">
+            <div class="file-ico" style="background:rgba(255,255,255,.3)"></div>
+            <div><span class="fname">季度复盘.pptx</span><span class="fmeta">6.8 MB · 发送中 62%</span>
+              <div class="bar"><i></i></div>
+            </div>
+          </div>
+          <div class="msg in burning">这段内容 5 分钟后自动消失<span class="timer">04:12</span></div>
+        </div>
+        <div class="drop-hint">把文件拖到这个窗口，直接发给他</div>
+        <div class="chat-input">
+          <div class="field"><span>发消息…</span></div>
+          <button class="btn primary">发送</button>
+        </div>
+        <div class="burn-menu">
+          <div class="hd">阅后即焚（对方看到后开始计时）</div>
+          <div class="mi sel"><span>5 分钟</span><span>✓</span></div>
+          <div class="mi"><span>15 分钟</span></div>
+          <div class="mi"><span>30 分钟</span></div>
+          <div class="mi"><span>1 小时</span></div>
+          <div class="mi"><span>5 小时</span></div>
+          <div class="mi"><span>12 小时</span></div>
+          <div class="mi"><span>24 小时</span></div>
+          <div class="mi"><span>3 天</span></div>
+          <div class="mi"><span>1 周</span></div>
+          <div class="mi"><span>关闭</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="desc">这里是把焚毁档位菜单<b>展开显示</b>的样子。淡红气泡就是会焚毁的消息。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>接收确认卡片</b><span>右下角弹出</span></div>
+    <div class="canvas t-glass" style="width:420px;height:200px">
+      <div class="incoming">
+        <div class="avatar a1">晓</div>
+        <div class="grow"><b>晓伟的 MacBook</b><span>3 个文件 · 24.6 MB</span><span>未信任设备，需要你确认</span></div>
+        <div class="acts">
+          <button class="btn primary sm">接受</button>
+          <button class="btn ghost sm">拒绝</button>
+        </div>
+      </div>
+    </div>
+    <div class="desc">同时托盘图标冒红点。10 秒自动收起，但请求保留在面板"待确认"里。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>托盘右键菜单</b><span>只有 6 项</span></div>
+    <div class="canvas t-glass" style="width:240px;height:300px">
+      <div class="tray-menu">
+        <div class="mi2"><span>显示二维码</span></div>
+        <div class="mi2"><span>网络范围</span><span>›</span></div>
+        <div class="sep"></div>
+        <div class="mi2"><span>桌面宠物</span><span class="check">✓</span></div>
+        <div class="mi2"><span>暂停接收</span></div>
+        <div class="mi2"><span>开机自启</span><span class="check">✓</span></div>
+        <div class="sep"></div>
+        <div class="mi2"><span>退出</span></div>
+      </div>
+    </div>
+    <div class="desc">左键是面板，右键是这个原生菜单，不重复。</div>
+  </div>
+
+  <div class="cell">
+    <div class="title"><b>任务栏托盘图标</b><span>未读红点</span></div>
+    <div class="canvas" style="width:240px;height:120px">
+      <div class="pet-tb">
+        <div class="tray-ico">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#3b82f6"/>
+            <path d="M12 5.5 L16 10.5 H13.6 V18 H10.4 V10.5 H8 Z" fill="#fff"/></svg>
+        </div>
+        <div class="tray-ico">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#c3cbd8" stroke-width="1.8">
+            <path d="M11 5 6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg>
+        </div>
+        <div class="grow"></div>
+        <div class="clock">22:41<br>2026/12/1</div>
+      </div>
+    </div>
+    <div class="desc">有未读时右上角红点，和宠物头顶的红点同步。</div>
+  </div>
+
+</div>
+
+<div class="legend">
+  说明：本页为纯静态展示，所有方案一次性平铺，不依赖脚本；鼠标悬停只会让卡片轻微抬起。真实实现中面板会在鼠标位置弹出、失焦收起。
+</div>
+
+<script>
+/* 只是把两个二维码画出来，脚本失效也不影响其它内容 */
+(function () {
+  const N = 25;
+  function draw(el) {
+    if (!el) return;
+    let seed = 20261201;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const cell = document.createElement('i');
+        let on = rnd() > 0.52;
+        const inFinder =
+          (x < 7 && y < 7) || (x > N - 8 && y < 7) || (x < 7 && y > N - 8);
+        if (inFinder) {
+          const fx = x < 7 ? x : x - (N - 7);
+          const fy = y < 7 ? y : y - (N - 7);
+          const ring = Math.max(Math.abs(fx - 3), Math.abs(fy - 3));
+          on = ring !== 2;
+        } else if ((x < 8 && y < 8) || (x > N - 9 && y < 8) || (x < 8 && y > N - 9)) {
+          on = false;
+        }
+        if (on) cell.className = 'on';
+        el.appendChild(cell);
+      }
+    }
+  }
+  draw(document.getElementById('qr1'));
+})();
+</script>
+</body>
+</html>
