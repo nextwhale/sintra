@@ -4,7 +4,6 @@ members = [
     "crates/ls-proto",
     "crates/ls-core",
     "crates/ls-web",
-    "crates/ls-desktop",
     "crates/ls-app",
 ]
 
