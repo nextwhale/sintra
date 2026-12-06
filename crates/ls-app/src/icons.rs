@@ -55,6 +55,8 @@ pub enum Icon {
     Clock,
     /// 列表视图（自绘）
     List,
+    /// 设置（滑杆，自绘）
+    Sliders,
 }
 
 impl Icon {
@@ -68,7 +70,7 @@ impl Icon {
             Icon::Back => Some('\u{E72B}'),
             Icon::Settings => Some('\u{E713}'),
             Icon::Clock => Some('\u{E823}'),
-            Icon::Qr | Icon::List => None,
+            Icon::Qr | Icon::List | Icon::Sliders => None,
         }
     }
 }
@@ -310,6 +312,19 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
                 }
             }
         }
+        Icon::Sliders => {
+            for (y, knob_x) in [(6.5, 9.0), (12.0, 15.0), (17.5, 7.0)] {
+                if let Some(path) = line(4.0, y, 20.0, y) {
+                    pixmap.stroke_path(&path, &paint, &stroke, t, None);
+                }
+
+                let mut knob = PathBuilder::new();
+                knob.push_circle(knob_x, y, 2.4);
+                if let Some(path) = knob.finish() {
+                    pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+                }
+            }
+        }
     }
 
     straight(&pixmap)
@@ -398,7 +413,7 @@ fn unpremultiply(value: u8, alpha: u8) -> u8 {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 8] = [
+    const ALL: [Icon; 9] = [
         Icon::Send,
         Icon::File,
         Icon::Star,
@@ -407,6 +422,7 @@ mod tests {
         Icon::Qr,
         Icon::Settings,
         Icon::Clock,
+        Icon::Sliders,
     ];
 
     fn white() -> Rgba {
