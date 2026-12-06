@@ -10,6 +10,8 @@ use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::OnceLock;
 
+use if_addrs::IfAddr;
+
 use crate::i18n::Lang;
 
 /// 用 `seed` 在词表里挑一对词，再接上 IP 最后一段。
@@ -60,9 +62,9 @@ fn join(lang: Lang, first: &str, second: &str) -> String {
 
 /// 本机局域网 IPv4；离线时返回 `None`，调用方自行回退。
 ///
-/// 不能只认默认路由出口：装了代理/VPN 的机器上默认路由会指向 TUN 网卡的
-/// 198.18.0.1，手机根本连不到。这里枚举主机名解析出的全部地址，
-/// 按「像不像真实局域网」排序后取最好的那个，并缓存结果。
+/// 先枚举网卡，再退回主机名解析与默认路由。macOS 既没有 COMPUTERNAME /
+/// HOSTNAME 环境变量，`gethostname()` 也常常只解析到 127.0.0.1；默认出口
+/// 又可能被 VPN 的 198.18.0.1 占据。只靠后两者会把二维码指向回环地址。
 pub fn local_ipv4() -> Option<Ipv4Addr> {
     static CACHE: OnceLock<Option<Ipv4Addr>> = OnceLock::new();
 
@@ -70,9 +72,18 @@ pub fn local_ipv4() -> Option<Ipv4Addr> {
 }
 
 fn resolve_local_ipv4() -> Option<Ipv4Addr> {
-    let mut candidates: Vec<Ipv4Addr> = Vec::new();
+    let mut candidates: Vec<(String, Ipv4Addr)> = Vec::new();
 
-    // Windows / Linux 解析本机名都会把各网卡地址一起返回（含虚拟网卡）
+    // 真实网卡优先：这才是手机和同一 Wi-Fi 下的其它机器能到的地址
+    if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        for interface in interfaces {
+            if let IfAddr::V4(ipv4) = interface.addr {
+                candidates.push((interface.name, ipv4.ip));
+            }
+        }
+    }
+
+    // Windows / Linux 解析本机名会返回各网卡地址，可作为网卡枚举的补充
     let hostname = std::env::var("COMPUTERNAME")
         .ok()
         .or_else(|| std::env::var("HOSTNAME").ok());
@@ -80,21 +91,42 @@ fn resolve_local_ipv4() -> Option<Ipv4Addr> {
     if let Some(hostname) = hostname {
         if let Ok(addrs) = (hostname.as_str(), 0).to_socket_addrs() {
             candidates.extend(addrs.filter_map(|addr| match addr.ip() {
-                IpAddr::V4(ip) => Some(ip),
+                IpAddr::V4(ip) => Some(("hostname".to_owned(), ip)),
                 IpAddr::V6(_) => None,
             }));
         }
     }
 
-    // 兜底：默认路由出口
     if let Some(ip) = default_route_ipv4() {
-        candidates.push(ip);
+        candidates.push(("default-route".to_owned(), ip));
     }
 
+    pick_lan_ip(&candidates)
+}
+
+/// 从候选地址里挑最像局域网的一个；实体网卡胜过虚拟网卡。
+fn pick_lan_ip(candidates: &[(String, Ipv4Addr)]) -> Option<Ipv4Addr> {
     candidates
-        .into_iter()
-        .filter(|ip| is_lan_candidate(*ip))
-        .min_by_key(|ip| (rank(*ip), u8::from(ip.octets()[3] == 1)))
+        .iter()
+        .filter(|(_, ip)| is_lan_candidate(*ip))
+        .min_by_key(|(name, ip)| {
+            (
+                rank(*ip),
+                u8::from(is_virtual_interface(name)),
+                u8::from(ip.octets()[3] == 1),
+            )
+        })
+        .map(|(_, ip)| *ip)
+}
+
+pub(crate) fn is_virtual_interface(name: &str) -> bool {
+    const VIRTUAL: [&str; 11] = [
+        "utun", "tun", "tap", "vmnet", "vbox", "bridge", "docker", "wsl", "veth", "awdl", "llw",
+    ];
+
+    let name = name.to_ascii_lowercase();
+
+    VIRTUAL.iter().any(|prefix| name.starts_with(prefix))
 }
 
 fn default_route_ipv4() -> Option<Ipv4Addr> {
@@ -109,7 +141,7 @@ fn default_route_ipv4() -> Option<Ipv4Addr> {
 }
 
 /// 排除回环、自动私有地址（169.254）、代理的 fake-IP 段（198.18/15）
-fn is_lan_candidate(ip: Ipv4Addr) -> bool {
+pub(crate) fn is_lan_candidate(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
 
     match a {
@@ -175,6 +207,43 @@ mod tests {
         assert!(rank(Ipv4Addr::new(10, 1, 2, 3)) < rank(Ipv4Addr::new(172, 20, 32, 1)));
     }
 
+    #[test]
+    fn lan_ip_comes_from_nic_not_vpn_default_route() {
+        let candidates = vec![
+            ("lo0".to_owned(), Ipv4Addr::new(127, 0, 0, 1)),
+            ("utun1024".to_owned(), Ipv4Addr::new(198, 18, 0, 1)),
+            ("en0".to_owned(), Ipv4Addr::new(192, 168, 1, 100)),
+            ("default-route".to_owned(), Ipv4Addr::new(198, 18, 0, 1)),
+        ];
+
+        assert_eq!(
+            pick_lan_ip(&candidates),
+            Some(Ipv4Addr::new(192, 168, 1, 100))
+        );
+    }
+
+    #[test]
+    fn lan_ip_prefers_physical_nic_over_virtual_adapter() {
+        let candidates = vec![
+            ("vmnet8".to_owned(), Ipv4Addr::new(192, 168, 136, 1)),
+            ("en0".to_owned(), Ipv4Addr::new(192, 168, 1, 100)),
+        ];
+
+        assert_eq!(
+            pick_lan_ip(&candidates),
+            Some(Ipv4Addr::new(192, 168, 1, 100))
+        );
+    }
+
+    #[test]
+    fn lan_ip_is_none_with_only_loopback_and_vpn() {
+        let candidates = vec![
+            ("lo0".to_owned(), Ipv4Addr::new(127, 0, 0, 1)),
+            ("utun1024".to_owned(), Ipv4Addr::new(198, 18, 0, 1)),
+        ];
+
+        assert_eq!(pick_lan_ip(&candidates), None);
+    }
     #[test]
     fn name_is_stable_and_carries_ip_tail() {
         let ip: Ipv4Addr = "192.168.1.137".parse().unwrap();

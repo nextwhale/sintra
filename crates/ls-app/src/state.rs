@@ -39,17 +39,27 @@ pub struct ChatLine {
     pub at: std::time::Instant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
-    Favorites,
-    /// 非收藏的其它设备（局域网里发现的）
-    Others,
+    #[default]
+    Messages,
+    Contacts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContactLayout {
+    #[default]
+    Grid,
+    List,
 }
 
 pub struct State {
     pub lang: Signal<Lang>,
     pub page: Signal<Page>,
     pub tab: Signal<Tab>,
+    pub contact_layout: Signal<ContactLayout>,
+    pub only_favorites: Signal<bool>,
+    pub contact_filter: Signal<String>,
     pub dark: Signal<bool>,
     pub name: Signal<String>,
     pub peers: Signal<Vec<Device>>,
@@ -156,7 +166,10 @@ impl State {
         Self {
             lang: signal(resolve_lang(&settings)),
             page: signal(Page::People),
-            tab: signal(Tab::Favorites),
+            tab: signal(Tab::Messages),
+            contact_layout: signal(ContactLayout::Grid),
+            only_favorites: signal(false),
+            contact_filter: signal(String::new()),
             dark: signal(settings.dark),
             name: signal(settings.device_name.clone()),
             peers: signal(Vec::new()),
@@ -291,14 +304,26 @@ impl State {
         self.page.set(Page::People);
     }
 
-    /// 当前会话的联系人
+    /// 当前会话的联系人；离线收藏和手机会话也要能打开历史消息。
     pub fn active_peer(&self) -> Option<Device> {
         let id = self.active.get_untracked()?;
 
-        self.peers
-            .get_untracked()
-            .into_iter()
-            .find(|peer| peer.id == id)
+        if let Some(peer) = self.peers.get_untracked().into_iter().find(|peer| peer.id == id) {
+            return Some(peer);
+        }
+
+        let name = self.resolve_name(&id);
+
+        Some(Device {
+            id,
+            name,
+            platform: crate::model::Platform::Windows,
+            ip: String::new(),
+            port: 0,
+            trusted: false,
+            online: false,
+            seen_secs: 0,
+        })
     }
 
     pub fn draft_text(&self) -> String {
@@ -346,10 +371,32 @@ impl State {
         let Some(peer) = self.active_peer() else {
             return;
         };
-        let Some(path) = crate::platform::picker::pick_file() else {
-            return;
-        };
 
+        // AppKit 的 NSOpenPanel 只能在主线程弹，macOS 上异步拿路径再回来发。
+        #[cfg(target_os = "macos")]
+        {
+            let state = crate::state::state();
+            nsh_core::element::spawn(async move {
+                let picked =
+                    nsh_core::element::run_on_main_thread(crate::platform::picker::pick_file).await;
+
+                if let Ok(Some(path)) = picked {
+                    state.send_picked_file(&peer, path);
+                }
+            });
+            return;
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let Some(path) = crate::platform::picker::pick_file() else {
+                return;
+            };
+            self.send_picked_file(&peer, path);
+        }
+    }
+
+    fn send_picked_file(&self, peer: &Device, path: std::path::PathBuf) {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
@@ -363,7 +410,7 @@ impl State {
                 at: std::time::Instant::now(),
             },
         );
-        self.transfer_to(&peer, "", Some(path));
+        self.transfer_to(peer, "", Some(path));
     }
 
     fn transfer_to(&self, peer: &Device, text: &str, file: Option<std::path::PathBuf>) {
@@ -562,6 +609,74 @@ impl State {
             self.save();
         }
     }
+    /// 消息行显示用的联系人名；手机来源固定叫「手机」。
+    pub fn resolve_name(&self, id: &str) -> String {
+        if id == "phone" {
+            return "手机".to_owned();
+        }
+
+        if let Some(peer) = self.peers.get_untracked().into_iter().find(|peer| peer.id == id) {
+            return peer.name;
+        }
+
+        self.favorites
+            .get_untracked()
+            .into_iter()
+            .find(|contact| contact.peer_id == id)
+            .map(|contact| if contact.name.is_empty() { id.to_owned() } else { contact.name })
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// 跨会话消息，按时间倒序，显示名在这里补齐。
+    pub fn recent_rows(&self) -> Vec<MessageRow> {
+        let history = self.history.borrow();
+
+        recent_messages(&history)
+            .into_iter()
+            .map(|mut row| {
+                row.name = self.resolve_name(&row.id);
+                row
+            })
+            .collect()
+    }
+
+    /// 联系人视图：在线表 + 离线收藏，按控制栏条件过滤并排序。
+    pub fn contact_devices(&self) -> Vec<Device> {
+        let peers = self.peers.get_untracked();
+        let favorites = self.favorites.get_untracked();
+        let mut devices = peers.clone();
+
+        for contact in &favorites {
+            if devices.iter().any(|device| device.id == contact.peer_id) {
+                continue;
+            }
+
+            devices.push(Device {
+                id: contact.peer_id.clone(),
+                name: if contact.name.is_empty() {
+                    contact.peer_id.clone()
+                } else {
+                    contact.name.clone()
+                },
+                platform: crate::model::Platform::Windows,
+                ip: String::new(),
+                port: 0,
+                trusted: true,
+                online: false,
+                seen_secs: 0,
+            });
+        }
+
+        let filtered = filter_contacts(
+            devices,
+            &favorites,
+            self.only_favorites.get_untracked(),
+            &self.contact_filter.get_untracked(),
+        );
+        let history = self.history.borrow();
+
+        sort_contacts(filtered, &favorites, &history)
+    }
 }
 
 thread_local! {
@@ -622,4 +737,197 @@ pub fn resolve_lang(settings: &Settings) -> Lang {
         .as_deref()
         .map(Lang::from_tag)
         .unwrap_or_else(Lang::detect)
+}
+
+/// 消息列表的一行；`id` 用来点击后打开对应会话
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageRow {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    pub at: std::time::Instant,
+    pub outgoing: bool,
+}
+
+/// 跨会话取全部消息，按时间倒序；`received` 已由 `refresh_inbox` 写入 history，
+/// 这里只读 history，避免同一条收件出现两次。
+pub(crate) fn recent_messages(history: &HashMap<String, Vec<ChatLine>>) -> Vec<MessageRow> {
+    let mut rows: Vec<MessageRow> = history
+        .iter()
+        .flat_map(|(id, lines)| {
+            lines.iter().map(move |line| MessageRow {
+                id: id.clone(),
+                name: id.clone(),
+                text: line.text.clone(),
+                at: line.at,
+                outgoing: line.outgoing,
+            })
+        })
+        .collect();
+
+    rows.sort_by_key(|row| std::cmp::Reverse(row.at));
+    rows
+}
+
+/// 某联系人最后一次消息时间；没有记录返回 `None`
+pub(crate) fn last_contact_at(
+    history: &HashMap<String, Vec<ChatLine>>,
+    id: &str,
+) -> Option<std::time::Instant> {
+    history
+        .get(id)
+        .and_then(|lines| lines.last().map(|line| line.at))
+}
+
+fn is_favorite(favorites: &[ls_core::contacts::Contact], id: &str) -> bool {
+    favorites.iter().any(|contact| contact.peer_id == id)
+}
+
+/// 在线 → 已收藏 → 聊过 → 最近联系 → 名字
+pub(crate) fn sort_contacts(
+    mut devices: Vec<Device>,
+    favorites: &[ls_core::contacts::Contact],
+    history: &HashMap<String, Vec<ChatLine>>,
+) -> Vec<Device> {
+    devices.sort_by(|a, b| {
+        let key = |device: &Device| {
+            let last = last_contact_at(history, &device.id);
+
+            (
+                !device.online,
+                !is_favorite(favorites, &device.id),
+                last.is_none(),
+                std::cmp::Reverse(last),
+                device.name.clone(),
+            )
+        };
+
+        key(a).cmp(&key(b))
+    });
+
+    devices
+}
+
+/// 收藏勾选与本地打字过滤；过滤只看名字/id，不碰消息记录
+pub(crate) fn filter_contacts(
+    devices: Vec<Device>,
+    favorites: &[ls_core::contacts::Contact],
+    only_favorites: bool,
+    filter: &str,
+) -> Vec<Device> {
+    let needle = filter.trim().to_lowercase();
+
+    devices
+        .into_iter()
+        .filter(|device| !only_favorites || is_favorite(favorites, &device.id))
+        .filter(|device| {
+            needle.is_empty()
+                || device.name.to_lowercase().contains(&needle)
+                || device.id.to_lowercase().contains(&needle)
+        })
+        .collect()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use crate::model::Platform;
+    use super::*;
+
+    fn device(id: &str, online: bool) -> Device {
+        Device {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            platform: Platform::Windows,
+            ip: String::new(),
+            port: 0,
+            trusted: false,
+            online,
+            seen_secs: 0,
+        }
+    }
+
+    fn contact(id: &str) -> ls_core::contacts::Contact {
+        ls_core::contacts::Contact {
+            peer_id: id.to_owned(),
+            name: id.to_owned(),
+            favorited_at: 0,
+        }
+    }
+
+    #[test]
+    fn recent_messages_are_sorted_newest_first() {
+        let now = Instant::now();
+        let mut history = HashMap::new();
+
+        history.insert(
+            "a".to_owned(),
+            vec![ChatLine {
+                outgoing: false,
+                text: "旧消息".to_owned(),
+                at: now - Duration::from_secs(60),
+            }],
+        );
+        history.insert(
+            "b".to_owned(),
+            vec![ChatLine {
+                outgoing: true,
+                text: "新消息".to_owned(),
+                at: now - Duration::from_secs(2),
+            }],
+        );
+
+        let rows = recent_messages(&history);
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].text, "新消息");
+        assert_eq!(rows[1].text, "旧消息");
+    }
+
+    #[test]
+    fn contacts_sort_online_favorite_then_recent() {
+        let now = Instant::now();
+        let mut history = HashMap::new();
+
+        history.insert(
+            "recent-offline".to_owned(),
+            vec![ChatLine {
+                outgoing: false,
+                text: "聊过".to_owned(),
+                at: now - Duration::from_secs(10),
+            }],
+        );
+
+        let devices = vec![
+            device("never-offline", false),
+            device("recent-offline", false),
+            device("fav-offline", false),
+            device("online", true),
+        ];
+        let favorites = vec![contact("fav-offline")];
+
+        let sorted = sort_contacts(devices, &favorites, &history);
+        let ids: Vec<&str> = sorted.iter().map(|d| d.id.as_str()).collect();
+
+        assert_eq!(ids, vec!["online", "fav-offline", "recent-offline", "never-offline"]);
+    }
+
+    #[test]
+    fn filter_contacts_honors_favorite_and_text() {
+        let devices = vec![device("小王", true), device("小李", false)];
+        let favorites = vec![contact("小王")];
+
+        let all = filter_contacts(devices.clone(), &favorites, false, "");
+        assert_eq!(all.len(), 2);
+
+        let only_fav = filter_contacts(devices.clone(), &favorites, true, "");
+        assert_eq!(only_fav.len(), 1);
+        assert_eq!(only_fav[0].id, "小王");
+
+        let filtered = filter_contacts(devices, &favorites, false, "李");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "小李");
+    }
 }

@@ -404,7 +404,7 @@ fn pump(s: &Rc<State>) {
                 // 附近一个设备都没发现时，环形是空的；改为直接把面板开到「局域网」页
                 if s.peers.get_untracked().is_empty() {
                     log::info!("点宠物：附近没有设备，打开面板");
-                    s.tab.set(crate::state::Tab::Others);
+                    s.tab.set(crate::state::Tab::Contacts);
                     s.page.set(crate::state::Page::People);
                     toggle_panel(s, None);
                 } else {

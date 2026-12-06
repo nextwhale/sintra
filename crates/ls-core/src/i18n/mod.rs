@@ -71,6 +71,10 @@ tr_fields!(
     file_offer,
     action_accept,
     action_reject,
+    tab_messages,
+    tab_contacts,
+    filter_hint,
+    empty_messages,
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

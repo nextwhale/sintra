@@ -10,7 +10,10 @@ ls-proto = { path = "../ls-proto" }
 ls-web = { path = "../ls-web" }
 serde.workspace = true
 serde_json.workspace = true
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
+# macOS 没有 COMPUTERNAME/HOSTNAME 环境变量，必须枚举网卡才能拿到局域网 IP
+if-addrs = "0.15"
+log = "0.4"
 sys-locale = "0.3"
 
 [dev-dependencies]

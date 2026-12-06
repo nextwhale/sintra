@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 use nsh_core::color::Rgba;
 use nsh_core::element::desktop::displays;
@@ -18,18 +18,22 @@ use nsh_core::geometry::{px, size};
 use nsh_core::prelude::*;
 use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 /// 二维码图案的坐标系边长
 const VIEW: f32 = 24.0;
 /// 超采样倍数：位图先按双倍尺寸画，显示时再缩，边缘才不毛
 const SUPERSAMPLE: f32 = 2.0;
 
-/// 系统图标字体（Win10/11 都自带）
+/// 系统图标字体（Win10/11 都自带；其他平台走下面的矢量回退）
+#[cfg(target_os = "windows")]
 const ICON_FONTS: [&str; 2] = [
     "C:/Windows/Fonts/segmdl2.ttf",
     "C:/Windows/Fonts/SegoeIcons.ttf",
 ];
+
+#[cfg(not(target_os = "windows"))]
+const ICON_FONTS: [&str; 0] = [];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Icon {
@@ -49,6 +53,8 @@ pub enum Icon {
     Settings,
     /// 最近（时钟）
     Clock,
+    /// 列表视图（自绘）
+    List,
 }
 
 impl Icon {
@@ -62,7 +68,7 @@ impl Icon {
             Icon::Back => Some('\u{E72B}'),
             Icon::Settings => Some('\u{E713}'),
             Icon::Clock => Some('\u{E823}'),
-            Icon::Qr => None,
+            Icon::Qr | Icon::List => None,
         }
     }
 }
@@ -114,19 +120,19 @@ fn channel(value: f32) -> u8 {
 }
 
 fn font_bytes() -> Option<&'static Vec<u8>> {
-    static BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    static BYTES: LazyLock<Option<Vec<u8>>> =
+        LazyLock::new(|| ICON_FONTS.iter().find_map(|path| std::fs::read(path).ok()));
 
-    BYTES
-        .get_or_init(|| ICON_FONTS.iter().find_map(|path| std::fs::read(path).ok()))
-        .as_ref()
+    BYTES.as_ref()
 }
 
 /* ---------- 栅格化 ---------- */
 
 fn raster(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
-    match kind.glyph() {
-        Some(glyph) => from_font(glyph, side, color),
-        None => from_vector(kind, side, color),
+    if let (Some(glyph), Some(_)) = (kind.glyph(), font_bytes()) {
+        from_font(glyph, side, color)
+    } else {
+        from_vector(kind, side, color)
     }
 }
 
@@ -188,8 +194,8 @@ fn from_font(glyph: char, side: u32, color: Rgba) -> Vec<u8> {
     pixels
 }
 
-/// 二维码：MDL2 没有，用 tiny-skia 画（三个定位角 + 数据点）
-fn from_vector(_kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
+/// 矢量回退：macOS 没有 Segoe MDL2，图标全部用 tiny-skia 画。
+fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
     let mut pixmap = Pixmap::new(side, side).expect("图标位图边长必须为正");
     let scale = side as f32 / VIEW;
 
@@ -199,21 +205,138 @@ fn from_vector(_kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
     paint.anti_alias = true;
 
     let t = Transform::from_scale(scale, scale);
+    let stroke = Stroke {
+        width: 2.0,
+        ..Stroke::default()
+    };
 
-    // 三个定位角用「外方套内方」挖空成细框，线宽和 MDL2 的笔画对齐
-    for (x, y) in [(3.3, 3.3), (14.3, 3.3), (3.3, 14.3)] {
-        if let Some(path) = frame(x, y, 6.4, 3.6) {
-            pixmap.fill_path(&path, &paint, FillRule::EvenOdd, t, None);
+    match kind {
+        Icon::Qr => {
+            for (x, y) in [(3.3, 3.3), (14.3, 3.3), (3.3, 14.3)] {
+                if let Some(path) = frame(x, y, 6.4, 3.6) {
+                    pixmap.fill_path(&path, &paint, FillRule::EvenOdd, t, None);
+                }
+            }
+            for (x, y) in [(14.2, 14.2), (18.4, 14.2), (14.2, 18.4)] {
+                if let Some(path) = rect(x, y, 2.0) {
+                    pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+                }
+            }
         }
-    }
-
-    for (x, y) in [(14.2, 14.2), (18.4, 14.2), (14.2, 18.4)] {
-        if let Some(path) = rect(x, y, 2.0) {
-            pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+        Icon::Send => {
+            let mut builder = PathBuilder::new();
+            builder.move_to(3.0, 11.0);
+            builder.line_to(21.0, 3.0);
+            builder.line_to(13.0, 21.0);
+            builder.line_to(11.0, 13.0);
+            builder.close();
+            if let Some(path) = builder.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+            }
+        }
+        Icon::File => {
+            let mut builder = PathBuilder::new();
+            builder.move_to(5.0, 2.5);
+            builder.line_to(15.0, 2.5);
+            builder.line_to(19.0, 6.5);
+            builder.line_to(19.0, 21.5);
+            builder.line_to(5.0, 21.5);
+            builder.close();
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+            if let Some(path) = line(15.0, 2.5, 15.0, 6.5) {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
+        Icon::Star | Icon::StarOn => {
+            let Some(path) = star() else {
+                return straight(&pixmap);
+            };
+            if kind == Icon::StarOn {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+            } else {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
+        Icon::Back => {
+            for path in [
+                line(21.0, 12.0, 4.0, 12.0),
+                line(11.0, 5.0, 4.0, 12.0),
+                line(11.0, 19.0, 4.0, 12.0),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
+        Icon::Settings => {
+            let mut builder = PathBuilder::new();
+            builder.push_circle(12.0, 12.0, 4.5);
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (dx, dy) = (angle.cos(), angle.sin());
+                if let Some(path) = line(
+                    12.0 + dx * 7.5,
+                    12.0 + dy * 7.5,
+                    12.0 + dx * 10.5,
+                    12.0 + dy * 10.5,
+                ) {
+                    pixmap.stroke_path(&path, &paint, &stroke, t, None);
+                }
+            }
+        }
+        Icon::Clock => {
+            let mut builder = PathBuilder::new();
+            builder.push_circle(12.0, 12.0, 9.0);
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+            if let Some(path) = line(12.0, 12.0, 12.0, 6.5) {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+            if let Some(path) = line(12.0, 12.0, 16.5, 14.0) {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
+        Icon::List => {
+            for y in [6.5, 12.0, 17.5] {
+                if let Some(path) = line(7.0, y, 17.0, y) {
+                    pixmap.stroke_path(&path, &paint, &stroke, t, None);
+                }
+            }
         }
     }
 
     straight(&pixmap)
+}
+
+fn line(x1: f32, y1: f32, x2: f32, y2: f32) -> Option<tiny_skia::Path> {
+    let mut builder = PathBuilder::new();
+    builder.move_to(x1, y1);
+    builder.line_to(x2, y2);
+    builder.finish()
+}
+
+fn star() -> Option<tiny_skia::Path> {
+    let mut builder = PathBuilder::new();
+    for i in 0..10 {
+        let radius = if i % 2 == 0 { 10.0 } else { 4.5 };
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        let x = 12.0 + radius * angle.cos();
+        let y = 12.0 + radius * angle.sin();
+        if i == 0 {
+            builder.move_to(x, y);
+        } else {
+            builder.line_to(x, y);
+        }
+    }
+    builder.close();
+    builder.finish()
 }
 
 fn rect(x: f32, y: f32, side: f32) -> Option<tiny_skia::Path> {

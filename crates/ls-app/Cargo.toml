@@ -14,19 +14,33 @@ ls-core = { path = "../ls-core" }
 env_logger = "0.11"
 log = "0.4"
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
+# NSH 核心、桌宠软件光栅化与图标：三端共用
 nsh-core = "0.8.0"
 nsh-base = "0.8.0"
-nsh-platform-windows = { version = "0.8.0", default-features = false }
-# 桌宠分层窗口的逐像素 alpha 光栅化
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
-# 环形里联系人头像的首字符（CJK 需要系统字体）
 swash = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.8.0", default-features = false }
 # 原生「选择文件」对话框
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.8.0", default-features = false }
+# 桌宠透明窗口的位图：objc2 由 nsh-platform-macos 统一版本与特性
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
 ] }

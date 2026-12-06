@@ -5,12 +5,18 @@
   "build": 1,
   "rust": ".",
   "root": "Root",
+  "macos": {
+    "activationPolicy": "accessory"
+  },
   "window": {
     "defaultSize": { "width": 300, "height": 380 },
+    "defaultVisible": false,
     "transparent": true,
     "frame": "none",
     "titleBar": { "style": "hidden" },
     "shadow": false,
-    "level": "floating"
+    "level": "floating",
+    "resizable": false,
+    "taskbar": false
   }
 }

@@ -1,4 +1,4 @@
-//! 原生「选择文件」对话框：NSH 没带文件选择器，这里直接调 Win32。
+//! 原生「选择文件」对话框：Windows 走 Win32，macOS 走 AppKit 的 NSOpenPanel。
 
 use std::path::PathBuf;
 
@@ -43,7 +43,36 @@ pub fn pick_file() -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
-#[cfg(not(target_os = "windows"))]
+/// NSOpenPanel 只能在主线程跑；调用方在 macOS 上经 `run_on_main_thread` 调过来。
+#[cfg(target_os = "macos")]
+pub fn pick_file() -> Option<PathBuf> {
+    use nsh_platform_macos::objc2::{
+        msg_send, rc::Retained, runtime::AnyClass, runtime::AnyObject,
+    };
+    use nsh_platform_macos::objc2_foundation::NSURL;
+
+    let class = AnyClass::get(c"NSOpenPanel")?;
+
+    // SAFETY: AppKit 的 NSOpenPanel API，主线程调用。
+    unsafe {
+        let panel: Retained<AnyObject> = msg_send![class, openPanel];
+        let _: () = msg_send![&panel, setCanChooseFiles: true];
+        let _: () = msg_send![&panel, setCanChooseDirectories: false];
+        let _: () = msg_send![&panel, setAllowsMultipleSelection: false];
+
+        // NSModalResponseOK = 1
+        let response: isize = msg_send![&panel, runModal];
+        if response != 1 {
+            return None;
+        }
+
+        let url: Option<Retained<NSURL>> = msg_send![&panel, URL];
+        url.and_then(|url| url.path())
+            .map(|path| PathBuf::from(path.to_string()))
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn pick_file() -> Option<PathBuf> {
     None
 }

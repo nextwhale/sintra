@@ -1,5 +1,5 @@
-// 无控制台：debug 包也走窗口子系统，日志改写文件（见 `init_logging`）
-#![windows_subsystem = "windows"]
+// Windows 是窗口子系统，没有控制台；macOS 保留正常进程。
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
 mod icons;
@@ -30,6 +30,7 @@ const MAIN_WINDOW: &str = r#"{
   "taskbar": false
 }"#;
 
+#[cfg(target_os = "windows")]
 fn main() -> impl std::process::Termination {
     init_logging();
 
@@ -43,6 +44,32 @@ fn main() -> impl std::process::Termination {
             size: (300, 380),
             transparent: true,
             skip_taskbar: true,
+            ..Default::default()
+        },
+    );
+
+    log::warn!("run_app 返回：事件循环结束，进程退出");
+
+    result
+}
+
+/// macOS：AppKit 后端。Accessory = 菜单栏应用，不进 Dock / Cmd+Tab；
+/// `keep_alive_on_close` 让隐藏的主窗口不结束引擎，托盘与桌宠继续跑。
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    init_logging();
+
+    let root = nsh_platform_macos::Root::of::<app::Root>().main_window_json(MAIN_WINDOW);
+
+    let result = nsh_platform_macos::run_app(
+        nsh_platform_macos::AppSource::Rust(root),
+        nsh_platform_macos::AppOptions {
+            title: "轻传".to_owned(),
+            app_id: "com.qingchuan.local-sender".to_owned(),
+            size: (300, 380),
+            transparent: true,
+            activation_policy: nsh_platform_macos::ActivationPolicy::Accessory,
+            keep_alive_on_close: true,
             ..Default::default()
         },
     );

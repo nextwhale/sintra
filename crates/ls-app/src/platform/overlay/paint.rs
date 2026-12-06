@@ -53,11 +53,24 @@ impl Default for Scene {
     }
 }
 
-/// 头顶气泡：第一行发送人，第二行内容摘要
+/// 头顶气泡：发送人 + 内容，面板上只显示一行。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bubble {
     pub title: String,
     pub body: String,
+}
+
+/// `{昵称}:{消息}` 的单行文本，按气泡可用宽度省略。
+pub fn bubble_text(bubble: &Bubble) -> String {
+    let text = format!("{}:{}", bubble.title, bubble.body);
+    let cut = crate::panel::ellipsize_by(&text, BUBBLE_TEXT_WIDTH - 12.0);
+
+    // 系统字体里 '…' 的字形不一定存在，浮窗里用三个点更稳
+    if cut.ends_with('…') {
+        format!("{}...", &cut[..cut.len() - '…'.len_utf8()])
+    } else {
+        cut
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -107,6 +120,7 @@ pub fn render(scene: &Scene, scale: f32) -> Pixmap {
 }
 
 /// tiny-skia 内部就是 premultiplied RGBA；分层窗口要 premultiplied BGRA。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn to_bgra(pixmap: &Pixmap) -> Vec<u8> {
     let mut out = Vec::with_capacity(pixmap.data().len());
 
@@ -205,15 +219,17 @@ fn draw_ring(pixmap: &mut Pixmap, ring: &Ring, scale: f32) {
 /* ---------- 头顶气泡 ---------- */
 
 /// 气泡在 340 画布里的位置（逻辑坐标）
-const BUBBLE_LEFT: f32 = 24.0;
+const BUBBLE_LEFT: f32 = 95.0;
 const BUBBLE_TOP: f32 = 8.0;
-const BUBBLE_WIDTH: f32 = 292.0;
-const BUBBLE_HEIGHT: f32 = 62.0;
-const BUBBLE_RADIUS: f32 = 16.0;
-/// 气泡尾巴的高度（点到尾巴也算点气泡）
-const BUBBLE_TAIL: f32 = 18.0;
+const BUBBLE_WIDTH: f32 = 150.0;
+const BUBBLE_HEIGHT: f32 = 40.0;
+const BUBBLE_RADIUS: f32 = 18.0;
+/// 尾巴朝下指向宠物；点到尾巴也算点气泡
+const BUBBLE_TAIL: f32 = 16.0;
+/// 文字左右各留 20px，给省略号留位置
+const BUBBLE_TEXT_WIDTH: f32 = BUBBLE_WIDTH - 40.0;
 
-/// 点是否落在气泡上（逻辑坐标）
+/// 点是否落在云朵上（逻辑坐标）
 pub fn bubble_hit(x: f32, y: f32) -> bool {
     x >= BUBBLE_LEFT
         && x <= BUBBLE_LEFT + BUBBLE_WIDTH
@@ -223,44 +239,51 @@ pub fn bubble_hit(x: f32, y: f32) -> bool {
 
 fn draw_bubble(pixmap: &mut Pixmap, bubble: &Bubble, scale: f32) {
     let transform = Transform::from_scale(scale, scale);
-    let body = gfx::round_rect(
-        BUBBLE_LEFT,
-        BUBBLE_TOP,
-        BUBBLE_WIDTH,
-        BUBBLE_HEIGHT,
-        BUBBLE_RADIUS,
-    );
+    let cloud = (250, 251, 253, 246);
 
-    // 尾巴朝下指着宠物
+    // 尾巴：朝下指着宠物
     let mut builder = tiny_skia::PathBuilder::new();
-    builder.move_to(152.0, BUBBLE_TOP + BUBBLE_HEIGHT - 2.0);
-    builder.line_to(188.0, BUBBLE_TOP + BUBBLE_HEIGHT - 2.0);
+    builder.move_to(155.0, BUBBLE_TOP + BUBBLE_HEIGHT - 2.0);
+    builder.line_to(185.0, BUBBLE_TOP + BUBBLE_HEIGHT - 2.0);
     builder.line_to(170.0, BUBBLE_TOP + BUBBLE_HEIGHT + BUBBLE_TAIL - 2.0);
     builder.close();
-
     if let Some(tail) = builder.finish() {
-        gfx::fill(pixmap, &tail, (250, 251, 253, 246), transform);
-        gfx::fill(pixmap, &body, (250, 251, 253, 246), transform);
-        gfx::stroke(pixmap, &body, 1.2, (59, 130, 246, 120), transform);
+        gfx::fill(pixmap, &tail, cloud, transform);
     }
 
-    // 第一行：发送人；第二行：内容摘要
-    super::text::line(
+    // 云朵：圆角矩形 + 三个鼓包，同向 winding 并成一块
+    gfx::fill(
         pixmap,
-        &bubble.title,
-        40.0 * scale,
-        27.0 * scale,
-        11.0 * scale,
-        262.0 * scale,
-        (96, 106, 122),
+        &gfx::round_rect(
+            BUBBLE_LEFT,
+            BUBBLE_TOP,
+            BUBBLE_WIDTH,
+            BUBBLE_HEIGHT,
+            BUBBLE_RADIUS,
+        ),
+        cloud,
+        transform,
     );
+
+    for (cx, cy, radius) in [
+        (BUBBLE_LEFT + 34.0, BUBBLE_TOP + 8.0, 14.0),
+        (BUBBLE_LEFT + BUBBLE_WIDTH / 2.0, BUBBLE_TOP + 2.0, 18.0),
+        (BUBBLE_LEFT + BUBBLE_WIDTH - 34.0, BUBBLE_TOP + 8.0, 14.0),
+    ] {
+        let mut bumps = tiny_skia::PathBuilder::new();
+        bumps.push_circle(cx, cy, radius);
+        if let Some(path) = bumps.finish() {
+            gfx::fill(pixmap, &path, cloud, transform);
+        }
+    }
+
     super::text::line(
         pixmap,
-        &bubble.body,
-        40.0 * scale,
-        48.0 * scale,
-        14.0 * scale,
-        262.0 * scale,
+        &bubble_text(bubble),
+        (BUBBLE_LEFT + 12.0) * scale,
+        (BUBBLE_TOP + BUBBLE_HEIGHT / 2.0) * scale,
+        13.0 * scale,
+        (BUBBLE_WIDTH - 12.0) * scale,
         (26, 32, 44),
     );
 }
@@ -531,6 +554,31 @@ mod tests {
             pixmap.pixel(170, 170).unwrap().alpha() > 200,
             "环形中心应当是宠物本体"
         );
+    }
+
+    #[test]
+    fn bubble_text_is_single_line_and_ellipsized() {
+        let bubble = Bubble {
+            title: "小王".into(),
+            body: "这是一段很长很长的消息用来验证超宽时会不会省略后面的内容".into(),
+        };
+
+        let line = bubble_text(&bubble);
+
+        assert!(!line.contains('\n'), "气泡必须是单行：{line}");
+        assert!(line.starts_with("小王:"), "{line}");
+        assert!(line.ends_with("...") || line.ends_with('…'), "{line}");
+        assert!(
+            crate::panel::text_width(&line) <= 150.0,
+            "气泡文字不应超过 150px：{line}"
+        );
+    }
+
+    #[test]
+    fn bubble_hit_matches_cloud_bounds() {
+        assert!(bubble_hit(170.0, 20.0), "云朵中心应可点击");
+        assert!(!bubble_hit(94.0, 20.0), "云朵左侧外不应命中");
+        assert!(!bubble_hit(170.0, 80.0), "云朵下方外不应命中");
     }
 
     #[test]

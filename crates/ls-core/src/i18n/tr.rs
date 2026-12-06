@@ -35,4 +35,8 @@ pub const TR: Tr = Tr {
     file_offer: "{} bir dosya gönderdi",
     action_accept: "Kabul et",
     action_reject: "Reddet",
+    tab_messages: "🕰 Mesajlar",
+    tab_contacts: "Kişiler",
+    filter_hint: "Kişileri filtrele…",
+    empty_messages: "Henüz mesaj yok",
 };

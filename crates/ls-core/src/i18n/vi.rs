@@ -35,4 +35,8 @@ pub const TR: Tr = Tr {
     file_offer: "{} đã gửi một tệp",
     action_accept: "Nhận",
     action_reject: "Từ chối",
+    tab_messages: "🕰 Tin nhắn",
+    tab_contacts: "Danh bạ",
+    filter_hint: "Lọc danh bạ…",
+    empty_messages: "Chưa có tin nhắn",
 };

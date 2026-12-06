@@ -1,19 +1,19 @@
-﻿//! 托盘弹出的玻璃面板：最近、扫码、设置三页。
+﻿//! 托盘弹出的玻璃面板：消息、联系人、扫码、设置。
+
+mod contacts;
+mod messages;
 
 use std::rc::Rc;
 
 use ls_core::i18n::{tr, Lang, Tr};
-use ls_core::transfer::Kind;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
 use crate::icons::{self, Icon};
-use crate::model::{Device, Platform};
 use crate::pet::Skin;
 use crate::state::{self, Page, State, Tab};
 use crate::theme;
 use crate::widgets;
-
 pub const WIDTH: f32 = 300.0;
 pub const HEIGHT: f32 = 380.0;
 /// 文件接收提示窗
@@ -214,8 +214,8 @@ fn body(s: Rc<State>) -> impl IntoElement {
 fn header(s: Rc<State>) -> impl IntoElement {
     let t = tr(s.lang.get());
     let dark = s.dark.get();
-
     let scan = s.clone();
+    let setup = s.clone();
 
     view()
         .flex_row()
@@ -232,7 +232,7 @@ fn header(s: Rc<State>) -> impl IntoElement {
                         .text_size(px(17.0))
                         .text_color(move || theme::text_color(dark)),
                 )
-                // 二维码：名字后面的小按钮，点开二维码页（PC 没有摄像头，只能被扫）
+                // 二维码：点开扫码页（PC 只能被扫）
                 .child(
                     view()
                         .p(px(2.0))
@@ -240,6 +240,15 @@ fn header(s: Rc<State>) -> impl IntoElement {
                         .window_drag(false)
                         .on_press(move || scan.page.set(Page::Qr))
                         .child(icons::icon(Icon::Qr, 18.0, theme::muted())),
+                )
+                // 设置：页签换成消息/联系人后，设置从这里进
+                .child(
+                    view()
+                        .p(px(2.0))
+                        .rounded(px(7.0))
+                        .window_drag(false)
+                        .on_press(move || setup.page.set(Page::Setup))
+                        .child(icons::icon(Icon::Settings, 18.0, theme::muted())),
                 ),
         )
         .child(
@@ -258,8 +267,9 @@ fn header(s: Rc<State>) -> impl IntoElement {
 
 fn pages(s: Rc<State>) -> impl IntoElement {
     let t = tr(s.lang.get());
-    let page = s.page.get();
-    let recent = s.clone();
+    let tab = s.tab.get();
+    let messages_state = s.clone();
+    let contacts_state = s;
 
     view()
         .flex_row()
@@ -267,204 +277,35 @@ fn pages(s: Rc<State>) -> impl IntoElement {
         .window_drag(false)
         .child(widgets::pill(
             Some(Icon::Clock),
-            t.page_recent,
-            page == Page::People,
-            move || recent.page.set(Page::People),
+            t.tab_messages,
+            tab == Tab::Messages,
+            move || {
+                messages_state.page.set(Page::People);
+                messages_state.tab.set(Tab::Messages);
+            },
         ))
         .child(widgets::pill(
-            Some(Icon::Settings),
-            t.page_setup,
-            page == Page::Setup,
-            move || s.page.set(Page::Setup),
+            Some(Icon::File),
+            t.tab_contacts,
+            tab == Tab::Contacts,
+            move || {
+                contacts_state.page.set(Page::People);
+                contacts_state.tab.set(Tab::Contacts);
+            },
         ))
 }
 
-/* ---------- 最近 ---------- */
-
-fn people(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
-    let tab = s.tab.get();
-
-    let favorites_tab = s.clone();
-    let others_tab = s.clone();
-    let grid_state = s.clone();
-    let inbox_state = s;
-
-    view()
-        .flex_col()
-        .gap(px(theme::GAP))
-        .flex_1()
-        // 手机/别的设备发来的东西：只在收件箱这一层重建
-        .child(dynamic(move || received(&inbox_state, dark)))
-        // 联系人框：tabs 在框内顶部，切换只换框里的网格
-        .child(
-            view()
-                .flex_col()
-                .flex_1()
-                .rounded(px(theme::RADIUS_ITEM))
-                .bg(move || theme::surface(dark))
-                .border(px(1.0))
-                .border_color(move || theme::line(dark))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(16.0))
-                        .px(px(10.0))
-                        .pt(px(4.0))
-                        .border_b(px(1.0))
-                        .border_b_color(move || theme::line(dark))
-                        .window_drag(false)
-                        .child(tab_button(
-                            t.tab_favorites,
-                            tab == Tab::Favorites,
-                            move || favorites_tab.tab.set(Tab::Favorites),
-                        ))
-                        .child(tab_button(t.tab_others, tab == Tab::Others, move || {
-                            others_tab.tab.set(Tab::Others)
-                        })),
-                )
-                .child(
-                    scroll()
-                        .flex_1()
-                        .p(px(8.0))
-                        // 在线表每 2 秒动一次，只在网格这一层重建，别牵动整页（昵称输入框）
-                        .child(dynamic(move || {
-                            let tab = grid_state.tab.get();
-                            let peers = grid_state.peers.get();
-
-                            // 「已收藏」直接来自收藏表：设备离线/不在网内也还在，只是灰掉
-                            let visible: Vec<Device> = if tab == Tab::Others {
-                                peers.into_iter().take(50).collect()
-                            } else {
-                                grid_state
-                                    .favorites
-                                    .get()
-                                    .into_iter()
-                                    .map(|contact| {
-                                        let live =
-                                            peers.iter().find(|peer| peer.id == contact.peer_id);
-
-                                        Device {
-                                            id: contact.peer_id,
-                                            name: if contact.name.is_empty() {
-                                                live.map(|peer| peer.name.clone())
-                                                    .unwrap_or_default()
-                                            } else {
-                                                contact.name
-                                            },
-                                            platform: Platform::Windows,
-                                            ip: live.map(|peer| peer.ip.clone()).unwrap_or_default(),
-                                            port: live.map(|peer| peer.port).unwrap_or(0),
-                                            trusted: true,
-                                            online: live.map(|peer| peer.online).unwrap_or(false),
-                                            seen_secs: 0,
-                                        }
-                                    })
-                                    .take(50)
-                                    .collect()
-                            };
-
-                            grid(&grid_state, visible, tab, t, dark)
-                        })),
-                ),
-        )
-}
-
-/// 框内的 tab：选中时品牌色 + 下划线，未选中灰字
-fn tab_button(label: &'static str, active: bool, on_press: impl Fn() + 'static) -> impl IntoElement {
-    view()
-        .pt(px(6.0))
-        .pb(px(5.0))
-        .border_b(px(2.0))
-        .border_b_color(move || {
-            if active {
-                theme::brand()
-            } else {
-                theme::clear()
-            }
-        })
-        .child(
-            text(label)
-                .text_size(px(theme::FS_SMALL))
-                .text_color(move || {
-                    if active {
-                        theme::brand()
-                    } else {
-                        theme::muted()
-                    }
-                }),
-        )
-        .on_press(move || on_press())
-}
-
-/// 最近收到：手机扫码发来的文字/文件，最多露三条
-fn received(s: &Rc<State>, dark: bool) -> AnyElement {
-    let items = s.received.get();
-
-    if items.is_empty() {
-        return view().into_element();
+/// 消息 / 联系人共用一个面板体，切换只换这里。
+fn people(s: Rc<State>, t: &'static Tr, dark: bool) -> AnyElement {
+    match s.tab.get() {
+        Tab::Messages => messages::content(&s, dark),
+        Tab::Contacts => contacts::content(&s, t, dark),
     }
-
-    let mut column = view()
-        .flex_col()
-        .gap(px(6.0))
-        .w_full()
-        .child(
-            text("最近收到")
-                .text_size(px(theme::FS_SMALL))
-                .text_color(|| theme::muted()),
-        );
-
-    for item in items.iter().take(3) {
-        let tag = match item.kind {
-            Kind::Text => "文字",
-            Kind::File => "文件",
-        };
-
-        column = column.child(
-            view()
-                .flex_col()
-                .gap(px(2.0))
-                .w_full()
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(theme::RADIUS_ITEM))
-                .bg(move || theme::surface(dark))
-                .border(px(1.0))
-                .border_color(move || theme::line(dark))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            text(format!("{} · {tag}", item.from))
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(theme::FS_SMALL - 1.0))
-                                .text_color(|| theme::muted()),
-                        )
-                        .child(
-                            text(ago(item.at))
-                                .text_size(px(theme::FS_SMALL - 1.0))
-                                .text_color(|| theme::muted()),
-                        ),
-                )
-                .child(
-                    text(ellipsize_by(&item.text, 236.0))
-                        .w_full()
-                        .truncate()
-                        .text_size(px(theme::FS_SMALL))
-                        .text_color(move || theme::text_color(dark)),
-                ),
-        );
-    }
-
-    column.into_element()
 }
+
 
 /// 「刚刚 / N 分钟前 / N 小时前」
-fn ago(at: std::time::Instant) -> String {
+pub(crate) fn ago(at: std::time::Instant) -> String {
     match at.elapsed().as_secs() {
         0..=59 => "刚刚".to_owned(),
         60..=3599 => format!("{} 分钟前", at.elapsed().as_secs() / 60),
@@ -560,7 +401,7 @@ fn chat(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
                 .border(px(1.0))
                 .border_color(move || theme::line(dark))
                 .p(px(8.0))
-                .child(dynamic(move || messages(&list_state, dark))),
+                .child(dynamic(move || chat_messages(&list_state, dark))),
         )
         .child(
             view()
@@ -629,7 +470,7 @@ fn chat(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
 }
 
 /// 会话记录
-fn messages(s: &Rc<State>, dark: bool) -> AnyElement {
+fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
     let lines = s.lines.get();
 
     if lines.is_empty() {
@@ -689,78 +530,17 @@ fn messages(s: &Rc<State>, dark: bool) -> AnyElement {
     column.into_element()
 }
 
-/// 联系人网格；空态文案跟页签走
-fn grid(s: &Rc<State>, visible: Vec<Device>, tab: Tab, t: &'static Tr, dark: bool) -> AnyElement {
-    if visible.is_empty() {
-        let label = match tab {
-            Tab::Favorites => t.empty_favorites,
-            Tab::Others => t.empty_lan,
-        };
-
-        return view()
-            .w_full()
-            .py(px(theme::PAD))
-            .child(
-                text(label)
-                    .text_size(px(theme::FS_SMALL))
-                    .text_color(|| theme::muted()),
-            )
-            .into_element();
-    }
-
-    let mut grid = view().flex_row().flex_wrap().gap(px(theme::GAP)).w_full();
-
-    for peer in &visible {
-        let open_state = s.clone();
-        let device_id = peer.id.clone();
-
-        grid = grid.child(tile(peer, dark, move || open_state.open_chat(&device_id)));
-    }
-
-    grid.into_element()
-}
-
-fn tile(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoElement {
-    let online = peer.online;
-    let name = peer.name.clone();
-
-    view()
-        .w(px(84.0))
-        .flex_col()
-        .items_center()
-        .gap(px(6.0))
-        .on_press(move || on_open())
-        .child(widgets::avatar(&name, 44.0, online, dark))
-        .child(
-            text(ellipsize(&name))
-                .w(px(84.0))
-                .truncate()
-                .text_center()
-                // 比正文再小 1px：24 字的昵称也能多露出几个字
-                .text_size(px(theme::FS_SMALL - 1.0))
-                .text_color(move || {
-                    if online {
-                        theme::text_color(dark)
-                    } else {
-                        theme::muted()
-                    }
-                }),
-        )
-}
-
-/// 单行省略：NSH 的 `truncate()` 按词断开（「晓伟的 MacBook」只剩「晓伟的…」），
-/// 这里按字宽自己裁一刀，尽量多露几个字；`truncate()` 留作兜底。
-fn ellipsize(name: &str) -> String {
+pub(crate) fn ellipsize(name: &str) -> String {
     ellipsize_by(name, 66.0)
 }
 
 /// 同上，`budget` 是这一行能用的宽度（px，已扣掉省略号）
-fn ellipsize_by(name: &str, budget: f32) -> String {
+pub(crate) fn ellipsize_by(name: &str, budget: f32) -> String {
     let mut used = 0.0;
     let mut out = String::new();
 
     for ch in name.chars() {
-        let width = if ch.is_ascii() { 6.2 } else { 11.0 };
+        let width = char_width(ch);
 
         if used + width > budget {
             out.push('…');
@@ -773,6 +553,16 @@ fn ellipsize_by(name: &str, budget: f32) -> String {
     }
 
     out
+}
+
+/// 与 `ellipsize_by` 一致的字宽估算，供气泡宽度测试复用
+#[cfg(test)]
+pub(crate) fn text_width(text: &str) -> f32 {
+    text.chars().map(char_width).sum()
+}
+
+fn char_width(ch: char) -> f32 {
+    if ch.is_ascii() { 6.2 } else { 11.0 }
 }
 
 #[cfg(test)]

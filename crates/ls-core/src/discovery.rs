@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use ls_proto::{Message, ANNOUNCE_SECS, DISCOVER_PORT, EXPIRE_SECS, PROTO_VERSION};
 use socket2::{Domain, Protocol, Socket, Type};
+use if_addrs::IfAddr;
 
 /// 一张在线表里最多记多少台，防止被广播刷爆
 const MAX_PEERS: usize = 64;
@@ -74,9 +75,9 @@ impl Inner {
     /// 记下一条广播/删掉一个离场的
     fn absorb(&self, bytes: &[u8], from: SocketAddr) {
         let Some(message) = Message::from_bytes(bytes) else {
+            log::debug!("发现包解析失败，来自 {from}，{} 字节", bytes.len());
             return;
         };
-
         let Some(me) = self.me() else {
             return;
         };
@@ -101,6 +102,7 @@ impl Inner {
                         return;
                     }
 
+                    log::info!("发现邻居：{name} ({id}) 来自 {}", from.ip());
                     table.insert(
                         id.clone(),
                         Seen {
@@ -210,8 +212,10 @@ impl Drop for Discovery {
 fn bind() -> std::io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
 
-    // 同一台机器开两个实例做联调也要各收一份广播
+    // 同一台机器开两个实例做联调也要各收一份广播（BSD 需要 REUSEPORT）
     socket.set_reuse_address(true)?;
+    #[cfg(unix)]
+    socket.set_reuse_port(true)?;
     socket.set_broadcast(true)?;
     socket.bind(&SocketAddr::from(([0, 0, 0, 0], DISCOVER_PORT)).into())?;
     socket.set_nonblocking(true)?;
@@ -219,8 +223,48 @@ fn bind() -> std::io::Result<UdpSocket> {
     Ok(socket.into())
 }
 
+/// 定向广播地址：ip 与掩码按位或。
+fn directed_broadcast(ip: Ipv4Addr, mask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) | !u32::from(mask))
+}
+
+/// 只从真实局域网网卡发定向广播；没有可用网卡时退回有限广播。
+fn announce_targets(
+    interfaces: &[(String, Ipv4Addr, Ipv4Addr)],
+    port: u16,
+) -> Vec<SocketAddr> {
+    let mut targets: Vec<SocketAddr> = interfaces
+        .iter()
+        .filter(|(name, ip, _)| {
+            crate::naming::is_lan_candidate(*ip) && !crate::naming::is_virtual_interface(name)
+        })
+        .map(|(_, ip, mask)| SocketAddr::from((directed_broadcast(*ip, *mask), port)))
+        .collect();
+
+    targets.sort();
+    targets.dedup();
+
+    if targets.is_empty() {
+        vec![SocketAddr::from((Ipv4Addr::BROADCAST, port))]
+    } else {
+        targets
+    }
+}
+
+fn local_interfaces() -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|interface| match interface.addr {
+            IfAddr::V4(ipv4) => Some((interface.name, ipv4.ip, ipv4.netmask)),
+            IfAddr::V6(_) => None,
+        })
+        .collect()
+}
+
 fn run(socket: UdpSocket, inner: Arc<Inner>) {
-    let broadcast = SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVER_PORT));
+    let targets = announce_targets(&local_interfaces(), DISCOVER_PORT);
+    log::info!("发现广播目标：{targets:?}");
     let mut buffer = [0u8; 2048];
     let mut announced_at: Option<Instant> = None;
 
@@ -231,8 +275,13 @@ fn run(socket: UdpSocket, inner: Arc<Inner>) {
             if let Some(me) = inner.me() {
                 let message =
                     Message::announce(&me.id, &me.name, &me.platform, me.port, me.accepting);
+                let bytes = message.to_bytes();
 
-                let _ = socket.send_to(&message.to_bytes(), broadcast);
+                for target in &targets {
+                    if let Err(error) = socket.send_to(&bytes, *target) {
+                        log::debug!("发现广播发往 {target} 失败：{error}");
+                    }
+                }
 
                 announced_at = Some(Instant::now());
             }
@@ -251,7 +300,13 @@ fn run(socket: UdpSocket, inner: Arc<Inner>) {
 
     // 主动离场，别让别人等 7 秒
     if let Some(me) = inner.me() {
-        let _ = socket.send_to(&Message::bye(&me.id).to_bytes(), broadcast);
+        let bytes = Message::bye(&me.id).to_bytes();
+
+        for target in &targets {
+            if let Err(error) = socket.send_to(&bytes, *target) {
+                log::debug!("离场广播发往 {target} 失败：{error}");
+            }
+        }
     }
 }
 
@@ -358,4 +413,50 @@ mod tests {
         assert!(peers[0].online);
         assert!(!peers[1].online);
     }
+    #[test]
+    fn directed_broadcast_matches_subnet() {
+        assert_eq!(
+            directed_broadcast(
+                Ipv4Addr::new(192, 168, 1, 42),
+                Ipv4Addr::new(255, 255, 255, 0),
+            ),
+            Ipv4Addr::new(192, 168, 1, 255)
+        );
+    }
+
+    #[test]
+    fn announce_targets_skip_virtual_interfaces() {
+        let targets = announce_targets(
+            &[
+                ("lo0".to_owned(), Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(255, 0, 0, 0)),
+                (
+                    "utun1024".to_owned(),
+                    Ipv4Addr::new(198, 18, 0, 1),
+                    Ipv4Addr::new(255, 255, 255, 252),
+                ),
+                (
+                    "awdl0".to_owned(),
+                    Ipv4Addr::new(192, 168, 1, 50),
+                    Ipv4Addr::new(255, 255, 255, 0),
+                ),
+                (
+                    "en0".to_owned(),
+                    Ipv4Addr::new(192, 168, 1, 100),
+                    Ipv4Addr::new(255, 255, 255, 0),
+                ),
+            ],
+            DISCOVER_PORT,
+        );
+
+        assert_eq!(targets, vec!["192.168.1.255:53316".parse().unwrap()]);
+    }
+
+    #[test]
+    fn announce_targets_fall_back_to_limited_broadcast() {
+        assert_eq!(
+            announce_targets(&[], DISCOVER_PORT),
+            vec!["255.255.255.255:53316".parse().unwrap()]
+        );
+    }
+
 }

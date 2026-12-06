@@ -1,13 +1,34 @@
-//! Windows 桌宠的分层窗口（逐像素 alpha）。
+//! 桌宠窗口的跨平台门面：同一套场景与事件，平台各自负责透明呈现。
 //!
-//! iced/wgpu 在 Windows 上拿不到透明 surface，所以桌宠不走 iced 窗口：
-//! 独立线程建 WS_EX_LAYERED 窗口，用 tiny-skia 软件画出 premultiplied 位图，
-//! 交给 `UpdateLayeredWindow` 让 DWM 按 alpha 合成 —— 四角真的是桌面壁纸。
+//! Windows 用 WS_EX_LAYERED + `UpdateLayeredWindow`；macOS 用非不透明的
+//! AppKit 窗口把 tiny-skia 的预乘位图画进 CGImage。两者都要求逐像素 alpha
+//! 与「透明处点击穿透」，NSH 自己的窗口模型给不了。
 
 mod paint;
 mod pet;
 mod text;
+
+#[cfg(target_os = "windows")]
 mod win;
+#[cfg(target_os = "windows")]
+use win as backend;
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as backend;
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+mod backend {
+    use super::{Event, Scene};
+
+    pub fn start(_: Scene, _: Option<(f32, f32)>) {}
+    pub fn update(_: Scene) {}
+    pub fn poll() -> Vec<Event> {
+        Vec::new()
+    }
+    pub fn set_visible(_: bool) {}
+}
 
 pub use paint::{Bubble, Peer, Ring, Scene};
 
@@ -28,17 +49,17 @@ pub enum Event {
 }
 
 pub fn start(scene: Scene, position: Option<(f32, f32)>) {
-    win::start(scene, position);
+    backend::start(scene, position);
 }
 
 pub fn update(scene: Scene) {
-    win::update(scene);
+    backend::update(scene);
 }
 
 pub fn poll() -> Vec<Event> {
-    win::poll()
+    backend::poll()
 }
 
 pub fn set_visible(visible: bool) {
-    win::set_visible(visible);
+    backend::set_visible(visible);
 }

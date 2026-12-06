@@ -35,4 +35,8 @@ pub const TR: Tr = Tr {
     file_offer: "{} sent you a file",
     action_accept: "Accept",
     action_reject: "Decline",
+    tab_messages: "🕰 Messages",
+    tab_contacts: "Contacts",
+    filter_hint: "Filter contacts…",
+    empty_messages: "No messages yet",
 };

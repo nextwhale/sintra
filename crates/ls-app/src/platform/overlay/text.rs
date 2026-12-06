@@ -1,14 +1,15 @@
 //! 环形头像上的首字符：用系统字体做软件光栅化。
 //!
-//! 分层窗口里没有 iced 的文字栈，昵称可能是中文，所以直接读系统字体
-//! （优先微软雅黑）再交给 swash 出 alpha 蒙版；读不到就只画空底盘。
+//! 透明浮窗里没有 NSH 的文字栈，昵称可能是中文，所以直接读系统字体
+//! 再交给 swash 出 alpha 蒙版；读不到就只画空底盘。
 
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use swash::scale::{Render, ScaleContext, Source};
 use swash::FontRef;
 use tiny_skia::Pixmap;
 
+#[cfg(target_os = "windows")]
 const CANDIDATES: [&str; 4] = [
     "C:/Windows/Fonts/msyh.ttc",
     "C:/Windows/Fonts/simhei.ttf",
@@ -16,12 +17,26 @@ const CANDIDATES: [&str; 4] = [
     "C:/Windows/Fonts/segoeui.ttf",
 ];
 
-fn font_bytes() -> Option<&'static Vec<u8>> {
-    static BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+#[cfg(target_os = "macos")]
+const CANDIDATES: [&str; 5] = [
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+];
 
-    BYTES
-        .get_or_init(|| CANDIDATES.iter().find_map(|path| std::fs::read(path).ok()))
-        .as_ref()
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const CANDIDATES: [&str; 2] = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+];
+
+fn font_bytes() -> Option<&'static Vec<u8>> {
+    static BYTES: LazyLock<Option<Vec<u8>>> =
+        LazyLock::new(|| CANDIDATES.iter().find_map(|path| std::fs::read(path).ok()));
+
+    BYTES.as_ref()
 }
 
 /// 把 `text` 的第一个字符画在 (cx, cy) 的**中心**（设备像素）

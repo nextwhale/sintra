@@ -35,4 +35,8 @@ pub const TR: Tr = Tr {
     file_offer: "{} 님이 파일을 보냈습니다",
     action_accept: "받기",
     action_reject: "거절",
+    tab_messages: "🕰 메시지",
+    tab_contacts: "연락처",
+    filter_hint: "연락처 검색…",
+    empty_messages: "메시지가 없습니다",
 };

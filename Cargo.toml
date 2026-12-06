@@ -23,7 +23,7 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# 依赖的调试信息占了 debug 包体的绝大部分（NSH 静态链接后约 800MB）。
-# 自家 crate 照旧带调试信息，第三方只留不带 DWARF 的机器码。
-[profile.dev.package."*"]
+# dev 不产 DWARF：NSH 静态链接下调试信息能把 target/debug 撑到数百 MB。
+# 需要符号时用 `RUSTFLAGS="-C debuginfo=2" cargo build` 临时打开。
+[profile.dev]
 debug = false
