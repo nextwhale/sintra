@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1116">
-<title>轻传 · 发给电脑</title>
+<title>轻传</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   :root {
@@ -14,69 +14,235 @@
     --text: #f3f6fb;
     --muted: #9aa4b5;
     --brand: #3b82f6;
+    --online: #22c55e;
+    --out: #2c5e35;
   }
   html, body { margin: 0; height: 100%; }
   body {
     background: radial-gradient(120% 80% at 50% 0%, #1b2230 0%, var(--bg) 60%);
     color: var(--text);
     font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    padding: max(24px, env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
   }
-  header { text-align: center; margin-bottom: 22px; }
-  h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; letter-spacing: .5px; }
-  header p { margin: 0; color: var(--muted); font-size: 13px; }
-  .card {
+  .view { display: none; min-height: 100%; padding: max(18px, env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); }
+  .view.on { display: block; }
+
+  /* ---------- 联系人视图（对齐桌面端） ---------- */
+  .me-card {
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: 16px;
-    padding: 16px;
-    margin-bottom: 14px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
   }
-  .label { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
-  textarea {
-    width: 100%;
-    min-height: 110px;
-    resize: vertical;
+  .me-row { display: flex; align-items: center; gap: 10px; }
+  .me-row .avatar-wrap { flex-shrink: 0; }
+  #name {
+    flex: 1;
     background: #12151b;
     color: var(--text);
     border: 1px solid var(--line);
     border-radius: 12px;
-    padding: 12px;
+    padding: 10px 12px;
     font: inherit;
     outline: none;
+    min-width: 0;
   }
-  textarea:focus { border-color: var(--brand); }
-  button {
-    width: 100%;
-    margin-top: 12px;
-    padding: 13px;
-    border: 0;
+  #name:focus { border-color: var(--brand); }
+  .mini-btn {
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
     border-radius: 12px;
+    padding: 10px 12px;
+    font: inherit;
+    flex-shrink: 0;
+  }
+  #status { font-size: 12px; color: var(--muted); margin-top: 8px; text-align: center; }
+  .section-label { font-size: 13px; color: var(--muted); margin: 4px 2px 10px; }
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
+    gap: 14px 8px;
+  }
+  .peer { text-align: center; cursor: pointer; }
+  .peer:active { transform: scale(.96); }
+  .avatar-wrap { position: relative; width: 64px; height: 64px; margin: 0 auto; }
+  .avatar {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 24px;
+    font-weight: 600;
+    color: #fff;
+    border: 2px solid var(--line);
+    background: #2d3646;
+  }
+  .avatar.me { background: #1d4ed8; border-color: #3b82f6; }
+  /* 设备图标：无底色无边框，右下压出边线后再往左上回移 1/3 徽标尺寸（同桌面端） */
+  .badge {
+    position: absolute;
+    left: 37px;
+    top: 37px;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+  }
+  .badge svg { width: 22px; height: 22px; display: block; }
+  /* 在线绿点：叠在图标之上靠近其右下角 */
+  .dot {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--online);
+    border: 2px solid var(--bg);
+  }
+  .peer.off .avatar { filter: grayscale(1) brightness(.55); }
+  .peer.off .badge { filter: grayscale(1) brightness(.7); }
+  .peer .p-name {
+    margin-top: 7px;
+    font-size: 13px;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .peer.off .p-name { color: var(--muted); }
+  .unread {
+    position: absolute;
+    right: -2px;
+    top: -2px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: #ef4444;
+    color: #fff;
+    font: 600 11px/18px;
+    text-align: center;
+  }
+  .empty-tip { color: var(--muted); font-size: 14px; text-align: center; padding: 30px 0; }
+
+  /* ---------- 会话视图（对齐桌面端聊天排版） ---------- */
+  #view-chat { display: none; position: fixed; inset: 0; background: var(--bg); padding: 0; z-index: 5; }
+  #view-chat.on { display: flex; flex-direction: column; }
+  .chat-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .back {
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+  }
+  .chat-head .title { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-head .sub { font-size: 12px; color: var(--muted); margin-left: auto; flex-shrink: 0; }
+  #msgs {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 12px calc(14px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .time-sep { text-align: center; font-size: 11px; color: var(--muted); }
+  .row { display: flex; align-items: flex-start; gap: 8px; }
+  .row.out { flex-direction: row-reverse; }
+  .row .r-ava {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    font-weight: 600;
+    color: #fff;
+    background: #2d3646;
+    border: 1.5px solid var(--line);
+  }
+  .row.out .r-ava { background: #1d4ed8; border-color: #3b82f6; }
+  .bub {
+    max-width: 74%;
+    padding: 9px 12px;
+    border-radius: 12px;
+    font-size: 15px;
+    line-height: 1.45;
+    word-break: break-word;
+    white-space: pre-wrap;
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+  .row.out .bub { background: var(--out); border-color: #35683e; }
+  .chat-bar {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: var(--card);
+    border-top: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  #input {
+    flex: 1;
+    background: #12151b;
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font: inherit;
+    outline: none;
+    resize: none;
+    max-height: 110px;
+    min-height: 42px;
+  }
+  #input:focus { border-color: var(--brand); }
+  .send-btn {
+    border: 0;
     background: var(--brand);
     color: #fff;
-    font: 600 16px/1 inherit;
-    letter-spacing: .5px;
-  }
-  button:disabled { opacity: .5; }
-  button.ghost {
-    background: transparent;
-    border: 1px solid var(--line);
-    color: var(--text);
-  }
-  .drop {
-    display: block;
-    padding: 22px 12px;
-    border: 1px dashed var(--line);
     border-radius: 12px;
-    text-align: center;
-    color: var(--muted);
-    font-size: 14px;
+    padding: 11px 16px;
+    font: 600 15px/1 inherit;
+    flex-shrink: 0;
   }
-  .drop b { color: var(--text); font-weight: 600; }
+  .send-btn:disabled { opacity: .5; }
+  .file-btn {
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--muted);
+    border-radius: 12px;
+    width: 42px;
+    height: 42px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .file-btn svg { width: 20px; height: 20px; }
+
   #toast {
     position: fixed;
     left: 50%;
-    bottom: calc(28px + env(safe-area-inset-bottom));
+    bottom: calc(90px + env(safe-area-inset-bottom));
     transform: translate(-50%, 12px);
     padding: 10px 18px;
     border-radius: 999px;
@@ -87,29 +253,47 @@
     opacity: 0;
     transition: .22s ease;
     pointer-events: none;
+    z-index: 20;
   }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   #toast.bad { border-color: #7f1d1d; color: #fecaca; }
 </style>
 </head>
 <body>
-<header>
-  <h1>轻传</h1>
-  <p>同一 Wi-Fi 下，直接发到电脑</p>
-</header>
 
-<section class="card">
-  <div class="label">发一段文字</div>
-  <textarea id="text" placeholder="粘贴网址、验证码、一段话…"></textarea>
-  <button id="send-text">发送文字</button>
-</section>
+<!-- 联系人视图 -->
+<div id="view-people" class="view on">
+  <div class="me-card">
+    <div class="me-row">
+      <div class="avatar-wrap"><div class="avatar me" id="me-ava">我</div></div>
+      <input id="name" maxlength="24" placeholder="昵称">
+      <button id="reroll" class="mini-btn">换一个</button>
+    </div>
+    <div id="status">正在接入电脑…</div>
+  </div>
+  <div class="section-label">内网联系人 · 点开即可聊天</div>
+  <div id="grid"><div class="empty-tip">正在搜索同一 Wi-Fi 下的设备…</div></div>
+</div>
 
-<section class="card">
-  <div class="label">发文件</div>
-  <input id="file" type="file" multiple hidden>
-  <label class="drop" for="file" id="pick">点这里选文件<b id="picked"></b></label>
-  <button id="send-file" class="ghost" disabled>发送文件</button>
-</section>
+<!-- 会话视图 -->
+<div id="view-chat">
+  <div class="chat-head">
+    <button class="back" id="back" aria-label="返回">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div class="title" id="chat-title">聊天</div>
+    <div class="sub" id="chat-sub"></div>
+  </div>
+  <div id="msgs"></div>
+  <div class="chat-bar">
+    <input id="file" type="file" multiple hidden>
+    <button class="file-btn" id="pick" aria-label="发文件（传到这台电脑）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
+    </button>
+    <textarea id="input" rows="1" placeholder="发消息…"></textarea>
+    <button class="send-btn" id="send">发送</button>
+  </div>
+</div>
 
 <div id="toast"></div>
 
@@ -124,33 +308,440 @@
     toastTimer = setTimeout(() => { toastEl.className = ''; }, 2200);
   }
 
-  async function post(path, body, type) {
-    const response = await fetch(path, {
+  /* ---------- 浏览器指纹：canvas + 屏幕 + 环境信息 → 稳定唯一 id ---------- */
+
+  function fnv1a(str, seed) {
+    let h = seed >>> 0;
+
+    for (let i = 0; i < str.length; i += 1) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+
+    return h >>> 0;
+  }
+
+  function canvasSeed() {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 140;
+      c.height = 36;
+      const g = c.getContext('2d');
+      g.textBaseline = 'top';
+      g.font = '15px Arial';
+      g.fillStyle = '#f60';
+      g.fillRect(2, 2, 70, 14);
+      g.fillStyle = '#069';
+      g.fillText('轻传·fingerprint', 3, 4);
+      g.strokeStyle = 'rgba(120,60,220,.7)';
+      g.beginPath();
+      g.arc(70, 26, 12, 0, Math.PI * 2);
+      g.stroke();
+      return c.toDataURL();
+    } catch (e) {
+      return 'no-canvas';
+    }
+  }
+
+  function fingerprint() {
+    const saved = localStorage.getItem('ls_uid');
+
+    if (saved) return saved;
+
+    let tz = '';
+
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+
+    const raw = [
+      canvasSeed(),
+      screen.width + 'x' + screen.height + 'x' + (screen.colorDepth || 0),
+      window.devicePixelRatio || 1,
+      navigator.userAgent,
+      navigator.language,
+      navigator.hardwareConcurrency || 0,
+      navigator.maxTouchPoints || 0,
+      tz
+    ].join('|');
+
+    const a = fnv1a(raw, 0x811c9dc5);
+    const b = fnv1a(raw, 0x01000193);
+    const id = 'web-' + a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+
+    localStorage.setItem('ls_uid', id);
+
+    return id;
+  }
+
+  const uid = fingerprint();
+
+  /* ---------- 随机昵称 ---------- */
+
+  const ADJ = ['活泼', '安静', '机智', '勇敢', '温柔', '快乐', '神秘', '闪亮', '慵懒', '元气'];
+  const ANIMAL = ['小鹿', '海豚', '狐狸', '猫头鹰', '熊猫', '企鹅', '柯基', '锦鲤', '水獭', '柴犬'];
+
+  function randomName() {
+    const a = ADJ[Math.floor(Math.random() * ADJ.length)];
+    const n = ANIMAL[Math.floor(Math.random() * ANIMAL.length)];
+
+    return a + n + (10 + Math.floor(Math.random() * 90));
+  }
+
+  const nameInput = document.getElementById('name');
+
+  nameInput.value = localStorage.getItem('ls_name') || randomName();
+
+  function currentName() {
+    const v = (nameInput.value || '').trim().slice(0, 24);
+
+    return v || randomName();
+  }
+
+  function saveName() {
+    localStorage.setItem('ls_name', currentName());
+    renderMe();
+    hello();
+  }
+
+  nameInput.onchange = saveName;
+  document.getElementById('reroll').onclick = () => {
+    nameInput.value = randomName();
+    saveName();
+  };
+
+  /* ---------- 设备类型 ---------- */
+
+  const device = /iPad|Tablet|Pad\b|SM-X|MI PAD/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent))
+    ? 'pad' : 'mobile';
+
+  /* ---------- 头像：首字符 + 名字色相（同桌面端风格） ---------- */
+
+  function hueOf(name) {
+    return fnv1a(name || '?', 0x811c9dc5) % 360;
+  }
+
+  function avatarStyle(name) {
+    return 'background:hsl(' + hueOf(name) + ' 38% 34%);';
+  }
+
+  function initial(name) {
+    return (name || '?').trim().charAt(0).toUpperCase() || '?';
+  }
+
+  function renderMe() {
+    const el = document.getElementById('me-ava');
+    el.textContent = initial(currentName());
+    el.setAttribute('style', avatarStyle(currentName()));
+  }
+
+  renderMe();
+
+  /* ---------- 设备徽标图标：pc / mobile / pad ---------- */
+
+  const ICONS = {
+    pc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    mobile: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>',
+    pad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M11 18h2"/></svg>'
+  };
+
+  function kindOf(platform) {
+    if (platform === 'android' || platform === 'ios' || platform === 'web-mobile') return 'mobile';
+    if (platform === 'pad' || platform === 'web-pad') return 'pad';
+
+    return 'pc';
+  }
+
+  /* ---------- 注册/心跳 ---------- */
+
+  async function hello() {
+    try {
+      await post('/api/hello?id=' + encodeURIComponent(uid) +
+        '&name=' + encodeURIComponent(currentName()) +
+        '&device=' + device, '', 'application/json');
+      document.getElementById('status').textContent =
+        '已接入 · ' + (device === 'pad' ? '平板' : '手机') + ' · ' + uid.slice(4, 12);
+    } catch (e) {
+      document.getElementById('status').textContent = '连接电脑失败，请确认在同一 Wi-Fi';
+    }
+  }
+
+  function post(path, body, type) {
+    return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': type },
       body
+    }).then(response => {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+
+      return response;
     });
-
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-
-    return response;
   }
 
-  const from = '手机';
+  hello();
+  setInterval(hello, 5000);
 
-  // 两阶段：先问电脑收不收，对方点「接收」后才真正上传
+  /* ---------- 会话数据：按联系人存，localStorage 持久化 ---------- */
+
+  const STORE_KEY = 'ls_chats_' + uid;
+  let sessions = {};
+
+  try { sessions = JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (e) { sessions = {}; }
+
+  function persist() {
+    const slim = {};
+
+    for (const key of Object.keys(sessions)) {
+      const s = sessions[key];
+      slim[key] = { name: s.name, platform: s.platform || '', unread: s.unread || 0, lines: (s.lines || []).slice(-200) };
+    }
+
+    localStorage.setItem(STORE_KEY, JSON.stringify(slim));
+  }
+
+  function session(id, name, platform) {
+    let s = sessions[id];
+
+    if (!s) {
+      s = sessions[id] = { name: name || id, platform: platform || '', unread: 0, lines: [] };
+    }
+
+    if (name) s.name = name;
+    if (platform) s.platform = platform;
+
+    return s;
+  }
+
+  function addLine(id, line) {
+    session(id).lines.push(line);
+
+    if (id !== activeId) {
+      sessions[id].unread = (sessions[id].unread || 0) + (line.out ? 0 : 1);
+      renderGrid();
+    }
+
+    persist();
+
+    if (id === activeId) renderMsgs(true);
+  }
+
+  /* ---------- 联系人视图 ---------- */
+
+  const gridEl = document.getElementById('grid');
+  let peers = [];
+
+  async function loadPeers() {
+    try {
+      const reply = await fetch('/api/peers').then(r => r.json());
+
+      if (reply.ok) {
+        peers = reply.peers.filter(p => p.id !== uid);
+        renderGrid();
+      }
+    } catch (e) {
+      // 电脑没开机：保留上次列表
+    }
+  }
+
+  function renderGrid() {
+    if (!peers.length) {
+      gridEl.innerHTML = '<div class="empty-tip">还没有发现其他设备<br>别的设备打开过页面后就会出现在这里</div>';
+      return;
+    }
+
+    // 在线在前，同组按最近会话排序（有会话的在前）
+    const sorted = peers.slice().sort((a, b) => (b.online - a.online) ||
+      ((sessions[b.id] ? 1 : 0) - (sessions[a.id] ? 1 : 0)));
+
+    gridEl.innerHTML = '';
+
+    for (const p of sorted) {
+      const cell = document.createElement('div');
+      cell.className = 'peer' + (p.online ? '' : ' off');
+
+      const s = sessions[p.id];
+      const unread = s ? (s.unread || 0) : 0;
+
+      cell.innerHTML =
+        '<div class="avatar-wrap">' +
+          '<div class="avatar" style="' + avatarStyle(p.name) + '">' + initial(p.name) + '</div>' +
+          '<div class="badge">' + ICONS[kindOf(p.platform)] +
+            (p.online ? '<div class="dot"></div>' : '') +
+          '</div>' +
+          (unread ? '<div class="unread">' + (unread > 99 ? '99+' : unread) + '</div>' : '') +
+        '</div>' +
+        '<div class="p-name"></div>';
+
+      cell.querySelector('.p-name').textContent = p.name || p.id.slice(0, 8);
+      cell.onclick = () => openChat(p.id);
+      gridEl.appendChild(cell);
+    }
+  }
+
+  loadPeers();
+  setInterval(loadPeers, 5000);
+
+  /* ---------- 会话视图 ---------- */
+
+  const chatEl = document.getElementById('view-chat');
+  const peopleEl = document.getElementById('view-people');
+  const msgsEl = document.getElementById('msgs');
+  const inputEl = document.getElementById('input');
+  let activeId = null;
+
+  function fmtTime(at) {
+    const d = new Date(at);
+    const now = new Date();
+    const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+
+    if (d.toDateString() === now.toDateString()) return hm;
+
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+  }
+
+  function renderMsgs(scroll) {
+    const s = sessions[activeId];
+    msgsEl.innerHTML = '';
+
+    if (!s || !s.lines.length) {
+      msgsEl.innerHTML = '<div class="empty-tip">还没有消息，发一条试试</div>';
+      return;
+    }
+
+    let prev = 0;
+
+    for (const line of s.lines) {
+      if (line.at - prev > 5 * 60 * 1000) {
+        const sep = document.createElement('div');
+        sep.className = 'time-sep';
+        sep.textContent = fmtTime(line.at);
+        msgsEl.appendChild(sep);
+        prev = line.at;
+      }
+
+      const row = document.createElement('div');
+      row.className = 'row' + (line.out ? ' out' : '');
+      const who = line.out ? currentName() : (s.name || '?');
+      row.innerHTML =
+        '<div class="r-ava" style="' + (line.out ? avatarStyle(currentName()) : avatarStyle(s.name)) + '">' +
+          initial(who) + '</div>' +
+        '<div class="bub"></div>';
+      row.querySelector('.bub').textContent = line.text;
+      msgsEl.appendChild(row);
+    }
+
+    if (scroll) msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+
+  function openChat(id) {
+    activeId = id;
+
+    const p = peers.find(x => x.id === id);
+    const s = session(id, p ? p.name : undefined, p ? p.platform : undefined);
+    s.unread = 0;
+    persist();
+
+    document.getElementById('chat-title').textContent = s.name || id.slice(0, 8);
+    document.getElementById('chat-sub').textContent =
+      (p && !p.online ? '离线' : (s.platform.indexOf('web-') === 0 ? '网页设备' : '发文件传到此电脑'));
+
+    peopleEl.classList.remove('on');
+    chatEl.classList.add('on');
+    renderMsgs(true);
+    renderGrid();
+  }
+
+  function closeChat() {
+    activeId = null;
+    chatEl.classList.remove('on');
+    peopleEl.classList.add('on');
+    renderGrid();
+  }
+
+  document.getElementById('back').onclick = closeChat;
+
+  /* ---------- 收消息：/api/poll 按发送者名字归入会话 ---------- */
+
+  let since = Number(localStorage.getItem('ls_since_' + uid) || 0);
+
+  async function poll() {
+    try {
+      const reply = await fetch('/api/poll?id=' + encodeURIComponent(uid) +
+        '&since=' + since).then(r => r.json());
+
+      if (reply.ok && reply.msgs.length) {
+        since = reply.next;
+        localStorage.setItem('ls_since_' + uid, String(since));
+
+        for (const m of reply.msgs) {
+          // 按名字找联系人；找不到就用名字当会话键
+          const hit = peers.find(p => p.name === m.from);
+          const key = hit ? hit.id : 'n:' + m.from;
+
+          if (hit) session(key, hit.name, hit.platform);
+          addLine(key, { out: false, text: m.text, at: Date.now() });
+        }
+
+        if (activeId === null) toast('收到 ' + reply.msgs.length + ' 条新消息');
+      } else if (reply.ok) {
+        since = reply.next;
+      }
+    } catch (e) {
+      // 断网：下一轮再试
+    }
+  }
+
+  poll();
+  setInterval(poll, 3000);
+
+  /* ---------- 发消息：走宿主 /api/relay 代转 ---------- */
+
+  const sendBtn = document.getElementById('send');
+
+  async function sendText() {
+    const text = inputEl.value.trim();
+
+    if (!text || !activeId) return;
+
+    sendBtn.disabled = true;
+    try {
+      const reply = await post('/api/relay?to=' + encodeURIComponent(activeId) +
+        '&from=' + encodeURIComponent(currentName()) +
+        '&id=' + encodeURIComponent(uid), text, 'text/plain; charset=utf-8').then(r => r.json());
+
+      if (!reply.ok) throw new Error('对方不在线或发不出去');
+
+      addLine(activeId, { out: true, text, at: Date.now() });
+      inputEl.value = '';
+    } catch (err) {
+      toast('发送失败：' + err.message, true);
+    } finally {
+      sendBtn.disabled = false;
+      inputEl.focus();
+    }
+  }
+
+  sendBtn.onclick = sendText;
+  inputEl.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendText();
+    }
+  };
+
+  /* ---------- 发文件：两阶段确认，目标是这台电脑 ---------- */
+
   async function offerAndUpload(file) {
     const response = await post(
       '/api/offer?name=' + encodeURIComponent(file.name) +
       '&size=' + file.size +
-      '&from=' + encodeURIComponent(from),
+      '&from=' + encodeURIComponent(currentName()) +
+      '&id=' + encodeURIComponent(uid),
       '', 'application/json'
     );
     const { id } = await response.json();
 
     if (!id) throw new Error('电脑没有确认');
 
-    // 等电脑上的人点「接收」（最多约两分钟）
     for (let i = 0; i < 150; i += 1) {
       await new Promise(resolve => setTimeout(resolve, 800));
       const reply = await fetch('/api/offer?id=' + encodeURIComponent(id)).then(r => r.json());
@@ -164,62 +755,36 @@
 
     await post(
       '/api/file?name=' + encodeURIComponent(file.name) +
-      '&from=' + encodeURIComponent(from) +
+      '&from=' + encodeURIComponent(currentName()) +
+      '&id=' + encodeURIComponent(uid) +
       '&token=' + encodeURIComponent(id),
       file, 'application/octet-stream'
     );
   }
 
-  document.getElementById('send-text').onclick = async (event) => {
-    const box = document.getElementById('text');
-    const text = box.value.trim();
+  const fileInput = document.getElementById('file');
 
-    if (!text) return toast('还没写内容', true);
-
-    event.target.disabled = true;
-    try {
-      await post('/api/text?from=' + encodeURIComponent(from), text, 'text/plain; charset=utf-8');
-      box.value = '';
-      toast('已发送');
-    } catch (err) {
-      toast('发送失败：' + err.message, true);
-    } finally {
-      event.target.disabled = false;
-    }
+  document.getElementById('pick').onclick = () => {
+    if (activeId) fileInput.click();
   };
 
-  const input = document.getElementById('file');
-  const picked = document.getElementById('picked');
-  const sendFile = document.getElementById('send-file');
+  fileInput.onchange = async () => {
+    const files = [...fileInput.files];
+    const target = activeId;
 
-  input.onchange = () => {
-    const files = [...input.files];
-    picked.textContent = files.length ? '：' + files.map(f => f.name).join('、') : '';
-    sendFile.disabled = files.length === 0;
-  };
-
-  sendFile.onclick = async (event) => {
-    const files = [...input.files];
-
-    if (!files.length) return;
-
-    event.target.disabled = true;
-    let done = 0;
+    if (!files.length || !target) return;
 
     for (const file of files) {
       try {
         await offerAndUpload(file);
-        done += 1;
+        addLine(target, { out: true, text: '[文件] ' + file.name, at: Date.now() });
+        toast('「' + file.name + '」已传到电脑');
       } catch (err) {
         toast('「' + file.name + '」失败：' + err.message, true);
       }
     }
 
-    if (done) toast('已发送 ' + done + ' 个文件');
-    input.value = '';
-    picked.textContent = '';
-    sendFile.disabled = true;
-    event.target.disabled = false;
+    fileInput.value = '';
   };
 </script>
 </body>

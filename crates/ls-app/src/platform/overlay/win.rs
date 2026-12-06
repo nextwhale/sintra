@@ -52,6 +52,15 @@ const VK_LBUTTON: i32 = 0x01;
 const VK_RBUTTON: i32 = 0x02;
 const WM_TIMER: u32 = 0x0113;
 
+/* ---------- OLE 拖放（IDropTarget）常量 ---------- */
+const S_OK: i32 = 0;
+const E_NOINTERFACE: i32 = -2_147_221_008; // 0x80004002
+const CF_HDROP: u16 = 15;
+const DVASPECT_CONTENT: u32 = 1;
+const TYMED_HDROP: u32 = 1;
+const DROPEFFECT_NONE: u32 = 0;
+const DROPEFFECT_COPY: u32 = 1;
+
 /* ---------- 与主线程共享的状态 ---------- */
 
 struct Shared {
@@ -110,6 +119,8 @@ struct Local {
     dismissed: bool,
     /// 帧计数：每隔一阵检查一次窗口是不是被系统藏了
     frames: u32,
+    /// 文件拖拽正悬停在第几个头像上（亮绿框线）
+    drag_hover: Option<usize>,
 }
 
 impl Default for Local {
@@ -131,6 +142,7 @@ impl Default for Local {
             lbutton: false,
             dismissed: false,
             frames: 0,
+            drag_hover: None,
         }
     }
 }
@@ -274,6 +286,11 @@ fn run_window() {
             return;
         }
 
+        // OLE 拖放：从资源管理器拖文件到宠物上直接发给联系人
+        OleInitialize(null());
+        let hr = RegisterDragDrop(hwnd, std::ptr::addr_of!(DROP_TARGET) as *mut c_void);
+        log::info!("拖放注册结果 hr=0x{hr:08X}");
+
         SetTimer(hwnd, TIMER_ID, FRAME_MS, null());
         tick(hwnd);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -287,6 +304,8 @@ fn run_window() {
             DispatchMessageW(&message);
         }
 
+        RevokeDragDrop(hwnd);
+        OleUninitialize();
         log::warn!("桌宠消息循环结束，窗口没了");
     }
 }
@@ -316,6 +335,7 @@ extern "system" fn wnd_proc(hwnd: isize, message: u32, wparam: usize, lparam: is
             });
         }
         WM_DESTROY => unsafe {
+            RevokeDragDrop(hwnd);
             PostQuitMessage(0);
         },
         _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
@@ -367,7 +387,15 @@ fn tick(hwnd: isize) {
         state.pos = (state.pos.0 - delta, state.pos.1 - delta);
     }
 
-    let pixmap = paint::render(&state.scene, scale);
+    // 拖拽悬停高亮由窗口线程本地注入，App 侧不需要感知
+    let hover = LOCAL.with(|cell| cell.borrow().drag_hover);
+    let mut scene = state.scene.clone();
+
+    if let Some(ring) = scene.ring.as_mut() {
+        ring.hover = hover;
+    }
+
+    let pixmap = paint::render(&scene, scale);
     let pos = state.pos;
     let ring_shown = state.scene.ring.is_some();
 
@@ -726,6 +754,295 @@ fn cursor_pos() -> (i32, i32) {
     (point.x, point.y)
 }
 
+/* ---------- OLE 拖放：IDropTarget ---------- */
+
+#[repr(C)]
+struct GUID {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct POINTL {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct FORMATETC {
+    cf_format: u16,
+    ptd: *mut c_void,
+    dw_aspect: u32,
+    lindex: i32,
+    tymed: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct STGMEDIUM {
+    tymed: u32,
+    /// TYMED_HDROP 时是 HGLOBAL
+    u: usize,
+    p_unk_for_release: *mut c_void,
+}
+
+#[repr(C)]
+struct IDropTargetVtbl {
+    query_interface: unsafe extern "system" fn(
+        this: *mut c_void,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> i32,
+    add_ref: unsafe extern "system" fn(this: *mut c_void) -> u32,
+    release: unsafe extern "system" fn(this: *mut c_void) -> u32,
+    drag_enter: unsafe extern "system" fn(
+        this: *mut c_void,
+        data_obj: *mut c_void,
+        key_state: u32,
+        pt: *const POINTL,
+        effect: *mut u32,
+    ) -> i32,
+    drag_over: unsafe extern "system" fn(
+        this: *mut c_void,
+        key_state: u32,
+        pt: *const POINTL,
+        effect: *mut u32,
+    ) -> i32,
+    drag_leave: unsafe extern "system" fn(this: *mut c_void) -> i32,
+    drop: unsafe extern "system" fn(
+        this: *mut c_void,
+        data_obj: *mut c_void,
+        key_state: u32,
+        pt: *const POINTL,
+        effect: *mut u32,
+    ) -> i32,
+}
+
+/// 静态目标：进程内只有一份，引用计数不用真的释放。
+/// 虚表与原子计数都是跨线程安全的（回调只碰锁保护的全局状态）
+struct DropTarget {
+    /// COM 布局首字段：调用方从对象指针直接取虚表，Rust 侧不读
+    #[allow(dead_code)]
+    vtable: *const IDropTargetVtbl,
+    refcount: std::sync::atomic::AtomicU32,
+}
+
+unsafe impl Sync for DropTarget {}
+
+static DROP_TARGET: DropTarget = DropTarget {
+    vtable: &IDropTargetVtbl {
+        query_interface: dt_query_interface,
+        add_ref: dt_add_ref,
+        release: dt_release,
+        drag_enter: dt_drag_enter,
+        drag_over: dt_drag_over,
+        drag_leave: dt_drag_leave,
+        drop: dt_drop,
+    },
+    refcount: std::sync::atomic::AtomicU32::new(1),
+};
+
+unsafe extern "system" fn dt_query_interface(
+    this: *mut c_void,
+    riid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    // IUnknown(0x00000000) 与 IDropTarget(0x00000122) 都返回自身
+    let ok = !riid.is_null() && matches!(unsafe { (*riid).data1 }, 0x0000_0000 | 0x0000_0122);
+
+    if ok {
+        unsafe { *ppv = this };
+        S_OK
+    } else {
+        unsafe { *ppv = null_mut() };
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn dt_add_ref(_: *mut c_void) -> u32 {
+    DROP_TARGET.refcount.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn dt_release(_: *mut c_void) -> u32 {
+    DROP_TARGET.refcount.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) - 1
+}
+
+/// 拖拽点落在环形第几个头像上（屏幕物理坐标 → 逻辑坐标）
+fn drop_hit(pt: *const POINTL) -> Option<usize> {
+    let state = shared();
+    let ring = state.scene.ring.as_ref()?;
+    let scale = if state.scale > 0.0 { state.scale } else { 1.0 };
+    let point = unsafe { *pt };
+
+    paint::avatar_hit(
+        ring.peers.len(),
+        (point.x - state.pos.0) as f32 / scale,
+        (point.y - state.pos.1) as f32 / scale,
+    )
+}
+
+unsafe extern "system" fn dt_drag_enter(
+    _: *mut c_void,
+    data_obj: *mut c_void,
+    _key_state: u32,
+    pt: *const POINTL,
+    effect: *mut u32,
+) -> i32 {
+    let paths = unsafe { extract_paths(data_obj) };
+
+    log::info!(
+        "拖放进入宠物：{} 个文件",
+        paths.len()
+    );
+
+    if !paths.is_empty() {
+        push(Event::DragFiles(paths));
+    }
+
+    LOCAL.with(|cell| cell.borrow_mut().drag_hover = drop_hit(pt));
+    unsafe { *effect = DROPEFFECT_COPY };
+
+    S_OK
+}
+
+unsafe extern "system" fn dt_drag_over(
+    _: *mut c_void,
+    _key_state: u32,
+    pt: *const POINTL,
+    effect: *mut u32,
+) -> i32 {
+    let hover = drop_hit(pt);
+    LOCAL.with(|cell| cell.borrow_mut().drag_hover = hover);
+    unsafe { *effect = if hover.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+
+    S_OK
+}
+
+unsafe extern "system" fn dt_drag_leave(_: *mut c_void) -> i32 {
+    LOCAL.with(|cell| cell.borrow_mut().drag_hover = None);
+    push(Event::DragLeave);
+
+    S_OK
+}
+
+unsafe extern "system" fn dt_drop(
+    _: *mut c_void,
+    _data_obj: *mut c_void,
+    _key_state: u32,
+    pt: *const POINTL,
+    effect: *mut u32,
+) -> i32 {
+    let index = drop_hit(pt);
+    log::info!("拖放松手：命中头像 {index:?}");
+    LOCAL.with(|cell| cell.borrow_mut().drag_hover = None);
+    push(Event::FileDropped(index));
+    unsafe { *effect = if index.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+
+    S_OK
+}
+
+/// 从 IDataObject 里取 CF_HDROP 的文件路径列表
+unsafe fn extract_paths(data_obj: *mut c_void) -> Vec<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    if data_obj.is_null() {
+        return Vec::new();
+    }
+
+    // IDataObject::GetData 在虚表第 4 槽（IUnknown 三槽之后）
+    let vtable = data_obj as *const *const usize;
+    let get_data: unsafe extern "system" fn(
+        this: *mut c_void,
+        format: *const FORMATETC,
+        medium: *mut STGMEDIUM,
+    ) -> i32 = unsafe { std::mem::transmute(**vtable.add(3)) };
+
+    let etc = FORMATETC {
+        cf_format: CF_HDROP,
+        ptd: null_mut(),
+        dw_aspect: DVASPECT_CONTENT,
+        lindex: -1,
+        tymed: TYMED_HDROP,
+    };
+    let mut medium = STGMEDIUM::default();
+
+    if unsafe { get_data(data_obj, &etc, &mut medium) } != S_OK || medium.u == 0 {
+        return Vec::new();
+    }
+
+    let mut paths = Vec::new();
+    let base = unsafe { GlobalLock(medium.u) } as *mut u8;
+
+    if !base.is_null() {
+        // DROPFILES: pFiles(4) pt(8) fNC(4) fWide(4)，文件列表从 base+pFiles 开始
+        let offset = unsafe { (base as *const u32).read_unaligned() } as usize;
+        let wide = unsafe { (base.add(16) as *const i32).read_unaligned() } != 0;
+        let list = unsafe { base.add(offset) };
+
+        if wide {
+            let mut cursor = list as *const u16;
+
+            loop {
+                let mut len = 0usize;
+                while unsafe { *cursor.add(len) } != 0 {
+                    len += 1;
+                }
+
+                if len == 0 {
+                    break;
+                }
+
+                let slice = unsafe { std::slice::from_raw_parts(cursor, len) };
+                paths.push(std::path::PathBuf::from(OsString::from_wide(slice)));
+                cursor = unsafe { cursor.add(len + 1) };
+            }
+        } else {
+            let mut cursor = list as *const u8;
+
+            loop {
+                let mut len = 0usize;
+                while unsafe { *cursor.add(len) } != 0 {
+                    len += 1;
+                }
+
+                if len == 0 {
+                    break;
+                }
+
+                let bytes = unsafe { std::slice::from_raw_parts(cursor, len) };
+                let mut wide_buf = [0u16; 1024];
+                let written = unsafe {
+                    MultiByteToWideChar(
+                        0,
+                        0,
+                        bytes.as_ptr() as *const i8,
+                        bytes.len() as i32,
+                        wide_buf.as_mut_ptr(),
+                        wide_buf.len() as i32,
+                    )
+                };
+
+                if written > 0 {
+                    paths.push(std::path::PathBuf::from(OsString::from_wide(
+                        &wide_buf[..written as usize],
+                    )));
+                }
+
+                cursor = unsafe { cursor.add(len + 1) };
+            }
+        }
+
+        unsafe { GlobalUnlock(medium.u) };
+    }
+
+    unsafe { ReleaseStgMedium(&mut medium) };
+    paths
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -804,6 +1121,25 @@ struct BITMAPINFO {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> isize;
+    fn GlobalLock(handle: usize) -> *mut c_void;
+    fn GlobalUnlock(handle: usize) -> i32;
+    fn MultiByteToWideChar(
+        code_page: u32,
+        flags: u32,
+        text: *const i8,
+        text_len: i32,
+        wide: *mut u16,
+        wide_len: i32,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn OleInitialize(reserved: *const c_void) -> i32;
+    fn OleUninitialize();
+    fn RegisterDragDrop(hwnd: isize, target: *mut c_void) -> i32;
+    fn RevokeDragDrop(hwnd: isize) -> i32;
+    fn ReleaseStgMedium(medium: *mut STGMEDIUM);
 }
 
 #[link(name = "user32")]

@@ -37,8 +37,10 @@ fn controls(s: &Rc<State>, t: &'static Tr, dark: bool) -> AnyElement {
     let layout = s.contact_layout.get();
     let layout_state = s.clone();
     let fav_state = s.clone();
-    let filter_state = s.clone();
     let filter_change = s.clone();
+    // 非受控输入：只用当前值做初值，逐字输入不触发本行重建（重建会让
+    // 占位文字与已输入文本叠在一起）；重绘时用 untracked 读回填
+    let filter_seed = s.contact_filter.get_untracked();
 
     view()
         .flex_row()
@@ -101,7 +103,7 @@ fn controls(s: &Rc<State>, t: &'static Tr, dark: bool) -> AnyElement {
                 .text_size(px(theme::FS_SMALL - 1.0))
                 .text_color(move || theme::text_color(dark))
                 .placeholder(t.filter_hint)
-                .value(move || filter_state.contact_filter.get())
+                .default_value(filter_seed)
                 .on_change(move |value: &str| filter_change.contact_filter.set(value.to_owned()))
                 .on_submit(move |_: &str| {}),
         )
@@ -191,7 +193,7 @@ fn tile(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoEle
         .items_center()
         .gap(px(6.0))
         .on_press(move || on_open())
-        .child(widgets::avatar(&name, 44.0, peer.online, dark))
+        .child(widgets::avatar(&name, 44.0, peer.online, dark, peer.platform.kind()))
         .child(
             text(ellipsize(&name))
                 .w(px(84.0))
@@ -221,7 +223,7 @@ fn row(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoElem
         .py(px(5.0))
         .rounded(px(theme::RADIUS_ITEM))
         .on_press(move || on_open())
-        .child(widgets::avatar(&name, 28.0, peer.online, dark))
+        .child(widgets::avatar(&name, 28.0, peer.online, dark, peer.platform.kind()))
         .child(
             text(ellipsize(&name))
                 .flex_1()

@@ -100,10 +100,41 @@ impl Drop for Server {
     }
 }
 
+use crate::webpeers::WebHub;
+use ls_proto::WebPeer;
+
+/// 联系人镜像的一条：界面线程写入，传输线程读取，供 H5 的 `/api/peers`、`/api/relay` 用
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorPeer {
+    pub id: String,
+    pub name: String,
+    /// 平台键，如 `windows` / `web-mobile`（`web-` 前缀即网页设备）
+    pub platform: String,
+    pub ip: String,
+    pub port: u16,
+    pub online: bool,
+}
+
+/// 发现表的只读镜像；`serve` 只读它，界面线程负责刷新
+pub type PeerMirror = Arc<Mutex<Vec<MirrorPeer>>>;
+
+pub fn mirror() -> PeerMirror {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+/// 整表覆盖（500ms 一轮，不做增量）
+pub fn set_mirror(mirror: &PeerMirror, peers: Vec<MirrorPeer>) {
+    if let Ok(mut list) = mirror.lock() {
+        *list = peers;
+    }
+}
+
 /// 在 `port` 上收东西；`download_dir` 是文件落盘目录
 pub fn serve(
     inbox: Inbox,
     offers: Offers,
+    web: WebHub,
+    mirror: PeerMirror,
     download_dir: PathBuf,
     port: u16,
 ) -> std::io::Result<Server> {
@@ -123,9 +154,11 @@ pub fn serve(
                         // 一个请求一条连接，处理慢一点也不能卡住别人
                         let inbox = Arc::clone(&inbox);
                         let offers = Arc::clone(&offers);
+                        let web = web.clone();
+                        let mirror = Arc::clone(&mirror);
                         let dir = download_dir.clone();
 
-                        std::thread::spawn(move || handle(stream, inbox, offers, dir));
+                        std::thread::spawn(move || handle(stream, inbox, offers, web, mirror, dir));
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(50));
@@ -138,7 +171,14 @@ pub fn serve(
     Ok(Server { stop })
 }
 
-fn handle(mut stream: TcpStream, inbox: Inbox, offers: Offers, dir: PathBuf) {
+fn handle(
+    mut stream: TcpStream,
+    inbox: Inbox,
+    offers: Offers,
+    web: WebHub,
+    mirror: PeerMirror,
+    dir: PathBuf,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
@@ -252,6 +292,115 @@ fn handle(mut stream: TcpStream, inbox: Inbox, offers: Offers, dir: PathBuf) {
             br#"{"ok":true,"app":"local-sender"}"#,
             None,
         ),
+        // 网页设备注册/心跳：id 是浏览器指纹，device 是 mobile|pad
+        ("POST", "/api/hello") => {
+            let id = request.query("id").unwrap_or_default();
+            let name = request
+                .query("name")
+                .unwrap_or_else(|| "手机".to_owned())
+                .chars()
+                .take(24)
+                .collect();
+            let device = match request.query("device").as_deref() {
+                Some("pad") => "pad".to_owned(),
+                _ => "mobile".to_owned(),
+            };
+
+            web.register(WebPeer { id, name, device });
+            respond(&mut stream, 200, "application/json", br#"{"ok":true}"#, None);
+        }
+        // 桌面→网页：消息暂存在宿主，等手机轮询取走
+        ("POST", "/api/push") => {
+            let id = request.query("id").unwrap_or_default();
+            let from = request.query("from").unwrap_or_else(|| "电脑".to_owned());
+            let text = String::from_utf8_lossy(&request.body).trim().to_owned();
+
+            if id.is_empty() || text.is_empty() {
+                respond(&mut stream, 400, "application/json", br#"{"ok":false}"#, None);
+                return;
+            }
+
+            let seq = web.push(&id, from, text);
+            let body = format!(r#"{{"ok":true,"seq":{seq}}}"#);
+            respond(&mut stream, 200, "application/json", body.as_bytes(), None);
+        }
+        ("GET", "/api/poll") => {
+            let id = request.query("id").unwrap_or_default();
+            let since = request
+                .query("since")
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            let (next, msgs) = web.poll(&id, since);
+            let list: Vec<String> = msgs
+                .iter()
+                .map(|msg| {
+                    format!(
+                        r#"{{"from":"{}","text":"{}"}}"#,
+                        json_escape(&msg.from),
+                        json_escape(&msg.text)
+                    )
+                })
+                .collect();
+            let body = format!(r#"{{"ok":true,"next":{next},"msgs":[{}]}}"#, list.join(","));
+
+            respond(&mut stream, 200, "application/json", body.as_bytes(), None);
+        }
+        // H5 联系人列表：把发现表镜像吐出去，网页端复用桌面端的联系人视图
+        ("GET", "/api/peers") => {
+            let list = mirror.lock().map(|l| l.clone()).unwrap_or_default();
+            let items: Vec<String> = list
+                .iter()
+                .map(|p| {
+                    format!(
+                        r#"{{"id":"{}","name":"{}","platform":"{}","online":{}}}"#,
+                        json_escape(&p.id),
+                        json_escape(&p.name),
+                        json_escape(&p.platform),
+                        p.online
+                    )
+                })
+                .collect();
+            let body = format!(r#"{{"ok":true,"peers":[{}]}}"#, items.join(","));
+
+            respond(&mut stream, 200, "application/json", body.as_bytes(), None);
+        }
+        // H5 会话发消息：宿主代转——网页设备走 web.push，桌面设备走 send_text
+        ("POST", "/api/relay") => {
+            let to = request.query("to").unwrap_or_default();
+            let from = request.query("from").unwrap_or_else(|| "手机".to_owned());
+            let from_id = request.query("id").unwrap_or_default();
+            let text = String::from_utf8_lossy(&request.body).trim().to_owned();
+
+            if to.is_empty() || text.is_empty() {
+                respond(&mut stream, 400, "application/json", br#"{"ok":false}"#, None);
+                return;
+            }
+
+            let entry = mirror
+                .lock()
+                .ok()
+                .and_then(|l| l.iter().find(|p| p.id == to).cloned());
+
+            let ok = match entry {
+                Some(peer) if peer.platform.starts_with("web-") => {
+                    web.push(&to, from, text);
+                    true
+                }
+                Some(peer) => {
+                    let port = if peer.port == 0 { PORT } else { peer.port };
+
+                    send_text(&peer.ip, port, &from, &from_id, &text).is_ok()
+                }
+                // 镜像里没有：多半是同一宿主上的另一台网页设备，直接暂存
+                None => {
+                    web.push(&to, from, text);
+                    true
+                }
+            };
+
+            let body = format!(r#"{{"ok":{ok}}}"#);
+            respond(&mut stream, 200, "application/json", body.as_bytes(), None);
+        }
         _ => respond(&mut stream, 404, "text/plain; charset=utf-8", b"not found", None),
     }
 }
@@ -528,6 +677,25 @@ pub fn send_text(
     post(addr, port, request.as_bytes())
 }
 
+/// 桌面→网页设备：消息打到宿主的 `/api/push`，手机轮询取走
+pub fn send_text_web(
+    addr: &str,
+    port: u16,
+    web_id: &str,
+    from: &str,
+    text: &str,
+) -> std::io::Result<()> {
+    let request = format!(
+        "POST /api/push?id={}&from={} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        percent_encode(web_id),
+        percent_encode(from),
+        text.len(),
+        text
+    );
+
+    post(addr, port, request.as_bytes())
+}
+
 /// 文件发送结果：对方接收、拒绝，或等太久
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileResult {
@@ -662,6 +830,25 @@ fn post(addr: &str, port: u16, request: &[u8]) -> std::io::Result<()> {
     Err(last.unwrap_or_else(|| std::io::Error::other("解析不到地址")))
 }
 
+/// 塞进 JSON 字符串字段前转义（只处理我们可能遇到的字符）
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+
+    out
+}
+
 fn percent_encode(value: &str) -> String {
     let mut out = String::new();
 
@@ -789,6 +976,8 @@ mod tests {
         let _server = serve(
             Arc::clone(&inbox),
             Arc::clone(&offers),
+            WebHub::new(),
+            mirror(),
             download.clone(),
             port,
         )
@@ -835,6 +1024,97 @@ mod tests {
             b"hello",
             "接收后才落盘，内容要完整"
         );
+    }
+
+    #[test]
+    fn web_hello_push_poll_roundtrip() {
+        let port = free_port();
+        let dir = tempfile::tempdir().unwrap();
+        let _server = serve(
+            inbox(),
+            offers(),
+            WebHub::new(),
+            mirror(),
+            dir.path().join("downloads"),
+            port,
+        )
+        .unwrap();
+
+        send_text_web("127.0.0.1", port, "web-abc", "客厅台式", "你好手机").unwrap();
+
+        let poll = format!("GET /api/poll?id=web-abc&since=0 HTTP/1.1\r\nHost: x\r\n\r\n");
+        let reply = exchange("127.0.0.1", port, poll.as_bytes()).unwrap();
+
+        assert!(reply.contains("\"ok\":true"));
+        assert!(reply.contains("客厅台式"));
+        assert!(reply.contains("你好手机"));
+
+        // 取走后再轮询不该重复
+        let again = format!("GET /api/poll?id=web-abc&since=1 HTTP/1.1\r\nHost: x\r\n\r\n");
+        let reply2 = exchange("127.0.0.1", port, again.as_bytes()).unwrap();
+
+        assert!(!reply2.contains("你好手机"));
+    }
+
+    #[test]
+    fn peers_and_relay_roundtrip() {
+        let port = free_port();
+        let dir = tempfile::tempdir().unwrap();
+        let hub = WebHub::new();
+        let mir = mirror();
+        set_mirror(
+            &mir,
+            vec![
+                MirrorPeer {
+                    id: "dev-1".into(),
+                    name: "客厅台式".into(),
+                    platform: "windows".into(),
+                    ip: "127.0.0.1".into(),
+                    port,
+                    online: true,
+                },
+                MirrorPeer {
+                    id: "web-x".into(),
+                    name: "活泼小鹿".into(),
+                    platform: "web-mobile".into(),
+                    ip: String::new(),
+                    port: 0,
+                    online: true,
+                },
+            ],
+        );
+        let _server = serve(
+            inbox(),
+            offers(),
+            hub.clone(),
+            mir,
+            dir.path().join("downloads"),
+            port,
+        )
+        .unwrap();
+
+        let reply = exchange(
+            "127.0.0.1",
+            port,
+            b"GET /api/peers HTTP/1.1\r\nHost: x\r\n\r\n",
+        )
+        .unwrap();
+
+        assert!(reply.contains("\"ok\":true"));
+        assert!(reply.contains("客厅台式"));
+        assert!(reply.contains("web-mobile"));
+
+        // 转发到网页设备：进宿主暂存箱，手机轮询能取到
+        let relay = "POST /api/relay?to=web-x&from=%E5%AE%A2%E5%8E%85&id=dev-1 HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 6\r\nConnection: close\r\n\r\n你好";
+        let reply = exchange("127.0.0.1", port, relay.as_bytes()).unwrap();
+
+        assert!(reply.contains("\"ok\":true"));
+
+        let (seq, msgs) = hub.poll("web-x", 0);
+
+        assert_eq!(seq, 1);
+        assert_eq!(msgs[0].from, "客厅");
+        assert_eq!(msgs[0].text, "你好");
     }
 
     #[test]

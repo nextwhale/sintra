@@ -37,6 +37,6 @@ pub const TR: Tr = Tr {
     action_reject: "拒绝",
     tab_messages: "🕰 消息",
     tab_contacts: "联系人",
-    filter_hint: "过滤联系人…",
+    filter_hint: "输入查找…",
     empty_messages: "还没有消息",
 };

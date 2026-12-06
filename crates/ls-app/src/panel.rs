@@ -11,7 +11,7 @@ use nsh_core::prelude::*;
 
 use crate::icons::{self, Icon};
 use crate::pet::Skin;
-use crate::state::{self, Page, State, Tab};
+use crate::state::{self, LineStatus, Page, State, Tab};
 use crate::theme;
 use crate::widgets;
 pub const WIDTH: f32 = 300.0;
@@ -221,7 +221,8 @@ fn header(s: Rc<State>) -> impl IntoElement {
         .flex_row()
         .items_center()
         .justify_between()
-        .window_drag(true)
+        // 面板钉在托盘处，不允许拖动
+        .window_drag(false)
         .child(
             view()
                 .flex_row()
@@ -314,7 +315,7 @@ pub(crate) fn ago(at: std::time::Instant) -> String {
 }
 
 /// 和某个联系人的会话页：发文字、发文件、收藏
-fn chat(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
+fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
     let peer = s.active_peer();
     let name = peer.as_ref().map(|peer| peer.name.clone()).unwrap_or_default();
     let online = peer.as_ref().map(|peer| peer.online).unwrap_or(false);
@@ -353,7 +354,15 @@ fn chat(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
                         )
                         .on_press(move || back_state.close_chat()),
                 )
-                .child(widgets::avatar(&name, 26.0, online, dark))
+                .child(widgets::avatar(
+                    &name,
+                    26.0,
+                    online,
+                    dark,
+                    peer.as_ref()
+                        .map(|peer| peer.platform.kind())
+                        .unwrap_or(crate::model::DeviceKind::Pc),
+                ))
                 .child(
                     text(ellipsize(&name))
                         .flex_1()
@@ -361,35 +370,19 @@ fn chat(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
                         .text_size(px(theme::FS_SMALL + 1.0))
                         .text_color(move || theme::text_color(dark)),
                 )
+                // 收藏：只留一枚星形
                 .child(
                     view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(3.0))
+                        .p(px(4.0))
                         .child(icons::icon(
                             if favorite { Icon::StarOn } else { Icon::Star },
-                            14.0,
+                            18.0,
                             if favorite {
                                 theme::brand()
                             } else {
                                 theme::muted()
                             },
                         ))
-                        .child(
-                            text(if favorite {
-                                t.action_unfavorite
-                            } else {
-                                t.action_favorite
-                            })
-                            .text_size(px(theme::FS_SMALL))
-                            .text_color(move || {
-                                if favorite {
-                                    theme::brand()
-                                } else {
-                                    theme::muted()
-                                }
-                            }),
-                        )
                         .on_press(move || fav_state.toggle_favorite(&fav_id, &fav_name)),
                 ),
         )
@@ -425,28 +418,29 @@ fn chat(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
                         .on_press(move || file_state.send_file()),
                 )
                 .child({
-                    let state = input_state.clone();
-                    let submit = input_state.clone();
-                    let value_state = input_state;
+                    let rebuild = input_state;
 
-                    input()
-                        .flex_1()
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(10.0))
-                        .bg(move || theme::panel_bg(dark))
-                        .border(px(1.0))
-                        .border_color(move || theme::line(dark))
-                        .text_size(px(theme::FS_SMALL + 1.0))
-                        .text_color(move || theme::text_color(dark))
-                        // 响应式 value：发送后 clear_tick 变一下，输入框跟着清空
-                        .value(move || {
-                            let _ = value_state.clear_tick.get();
+                    // 受控 value 不会在发送后清空输入框；改成 clear_tick 变化才
+                    // 重建（default_value 取当前草稿），逐字输入不重建、不闪
+                    dynamic(move || {
+                        let _ = rebuild.clear_tick.get();
+                        let state = rebuild.clone();
+                        let submit = rebuild.clone();
 
-                            value_state.draft_text()
-                        })
-                        .on_change(move |value: &str| state.set_draft(value.to_owned()))
-                        .on_submit(move |_: &str| submit.send_draft())
+                        input()
+                            .flex_1()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(10.0))
+                            .bg(move || theme::panel_bg(dark))
+                            .border(px(1.0))
+                            .border_color(move || theme::line(dark))
+                            .text_size(px(theme::FS_SMALL + 1.0))
+                            .text_color(move || theme::text_color(dark))
+                            .default_value(rebuild.draft_text())
+                            .on_change(move |value: &str| state.set_draft(value.to_owned()))
+                            .on_submit(move |_: &str| submit.send_draft())
+                    })
                 })
                 .child(
                     view()
@@ -485,21 +479,80 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
             .into_element();
     }
 
-    let mut column = view().flex_col().gap(px(6.0)).w_full();
+    // 微信式排版：收左发右、两侧头像、间隔超 5 分钟居中显示时间
+    let peer = s.active_peer();
+    let peer_name = peer.as_ref().map(|peer| peer.name.clone()).unwrap_or_default();
+    let peer_online = peer.as_ref().map(|peer| peer.online).unwrap_or(false);
+    let peer_kind = peer
+        .as_ref()
+        .map(|peer| peer.platform.kind())
+        .unwrap_or(crate::model::DeviceKind::Pc);
+    let self_name = s.name.get_untracked();
+
+    let mut column = view().flex_col().gap(px(10.0)).w_full();
+    let mut prev: Option<std::time::Instant> = None;
 
     for line in &lines {
+        let show_time = prev
+            .map_or(true, |at| line.at.saturating_duration_since(at).as_secs() > 300);
+        prev = Some(line.at);
+
+        if show_time {
+            column = column.child(
+                view()
+                    .w_full()
+                    .items_center()
+                    .child(
+                        text(ago(line.at))
+                            .text_size(px(theme::FS_SMALL - 2.0))
+                            .text_color(|| theme::muted()),
+                    ),
+            );
+        }
+
         let body = line.text.clone();
         let outgoing = line.outgoing;
+        let status = line.status;
 
-        // 简单对齐：自己发的右边留空，收到的左边留空
-        let mut bubble = view()
-            .w_full()
+        // 气泡宽度随内容伸缩，最宽 168（面板 300 - 头像 - 边距）
+        let mut inner = view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                text(body)
+                    .max_w(px(168.0))
+                    .text_size(px(theme::FS_SMALL + 1.0))
+                    .text_color(move || theme::text_color(dark)),
+            );
+
+        if outgoing {
+            inner = match status {
+                LineStatus::Sending => inner.child(
+                    view()
+                        .flex_shrink_0()
+                        .child(icons::icon(Icon::Clock, 12.0, theme::muted())),
+                ),
+                LineStatus::Sent => inner.child(
+                    view()
+                        .flex_shrink_0()
+                        .child(icons::icon(Icon::Sent, 13.0, theme::success())),
+                ),
+                LineStatus::Failed => inner.child(
+                    view()
+                        .flex_shrink_0()
+                        .child(icons::icon(Icon::Failed, 13.0, theme::danger())),
+                ),
+            };
+        }
+
+        let bubble = view()
             .px(px(10.0))
             .py(px(7.0))
-            .rounded(px(theme::RADIUS_ITEM))
+            .rounded(px(10.0))
             .bg(move || {
                 if outgoing {
-                    theme::brand().alpha(0.22)
+                    theme::chat_out(dark)
                 } else {
                     theme::panel_bg(dark)
                 }
@@ -507,24 +560,37 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
             .border(px(1.0))
             .border_color(move || {
                 if outgoing {
-                    theme::brand().alpha(0.45)
+                    theme::clear()
                 } else {
                     theme::line(dark)
                 }
             })
-            .child(
-                text(body)
-                    .text_size(px(theme::FS_SMALL + 1.0))
-                    .text_color(move || theme::text_color(dark)),
-            );
+            .child(inner);
 
-        bubble = if outgoing {
-            bubble.ml(px(34.0))
+        let avatar = if outgoing {
+            widgets::avatar(&self_name, 30.0, true, dark, crate::model::DeviceKind::Pc)
         } else {
-            bubble.mr(px(34.0))
+            widgets::avatar(&peer_name, 30.0, peer_online, dark, peer_kind)
         };
 
-        column = column.child(bubble);
+        column = column.child(if outgoing {
+            view()
+                .flex_row()
+                .items_start()
+                .justify_end()
+                .gap(px(8.0))
+                .w_full()
+                .child(bubble)
+                .child(avatar)
+        } else {
+            view()
+                .flex_row()
+                .items_start()
+                .gap(px(8.0))
+                .w_full()
+                .child(avatar)
+                .child(bubble)
+        });
     }
 
     column.into_element()

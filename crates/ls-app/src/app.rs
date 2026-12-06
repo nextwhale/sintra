@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_core::desktop::{
-    WindowAttributes, WindowFrame, WindowKind, WindowLevel, WindowPosition,
+    Display, WindowAttributes, WindowFrame, WindowKind, WindowLevel, WindowPosition,
 };
 use nsh_core::element::desktop::{
     displays, open_window, set_tray, tray, window, MenuItem, TrayClickEvent,
@@ -18,6 +18,7 @@ use nsh_core::geometry::{point, Bounds, Points};
 use nsh_core::prelude::*;
 
 use crate::platform::overlay::{self, Bubble, Event, Peer, Ring, Scene};
+use crate::model::Device;
 use crate::pet::Mood;
 use crate::state::{self, State};
 
@@ -80,6 +81,16 @@ pub fn Root() -> impl IntoElement {
                     }),
                 ])
                 .on_click(move |event: &TrayClickEvent| {
+                    // 记住托盘图标位置：其它入口（桌宠、气泡）靠它把面板贴回托盘
+                    if let Some(b) = event.bounds {
+                        click_state.tray_anchor.set(Some((
+                            b.origin.x.0,
+                            b.origin.y.0,
+                            b.size.width.0,
+                            b.size.height.0,
+                        )));
+                    }
+
                     toggle_panel(&click_state, event.bounds)
                 }),
         );
@@ -102,6 +113,7 @@ pub fn Root() -> impl IntoElement {
             peers.refresh_peers();
             peers.refresh_inbox();
             peers.refresh_offers();
+            peers.sync_send_results();
             sync_offer_window(&peers);
         });
 
@@ -151,7 +163,7 @@ fn toggle_panel(s: &Rc<State>, anchor: Option<Bounds<Points>>) {
         }
 
         if visible == Some(false) {
-            let (x, y) = place(anchor);
+            let (x, y) = place(s, anchor);
             s.panel_at.set(Some((x, y)));
             s.shown_at.set(Some(std::time::Instant::now()));
             panel.set_bounds(frame(x, y));
@@ -164,7 +176,7 @@ fn toggle_panel(s: &Rc<State>, anchor: Option<Bounds<Points>>) {
         s.panel.replace(None);
     }
 
-    let (x, y) = place(anchor);
+    let (x, y) = place(s, anchor);
 
     match open_window(panel_window(x, y)) {
         Some(panel) => {
@@ -234,32 +246,44 @@ fn frame(x: f32, y: f32) -> WindowFrame {
     }
 }
 
-/// 面板定位：水平方向永远贴屏幕右侧，纵向跟着锚点（放不下就翻到下方）
-fn place(anchor: Option<Bounds<Points>>) -> (f32, f32) {
+/// 面板定位：像托盘 flyout 一样钉在托盘图标处——横向贴屏幕右缘，
+/// 纵向上方托盘（Windows 任务栏在底）放上面、下方托盘（macOS 菜单栏在顶）放下面。
+fn place(s: &Rc<State>, anchor: Option<Bounds<Points>>) -> (f32, f32) {
     const GAP: f32 = 8.0;
 
     let width = crate::panel::WIDTH;
     let height = crate::panel::HEIGHT;
     let screens = displays();
 
-    let work = anchor
+    // 本次点击的锚点优先；没有就用上次缓存的托盘位置；
+    // 从没点过托盘则按任务栏/菜单栏边缘合成
+    let anchor = anchor.or_else(|| {
+        s.tray_anchor
+            .get()
+            .map(|(x, y, w, h)| Bounds {
+                origin: point(Points(x), Points(y)),
+                size: size(Points(w), Points(h)),
+            })
+    }).or_else(|| synthetic_tray_anchor(&screens));
+
+    // 托盘图标在任务栏/菜单栏里，可能落在工作区外，用整屏范围找显示器
+    let display = anchor
+        .as_ref()
         .and_then(|bounds| {
             let cx = bounds.origin.x.0 + bounds.size.width.0 / 2.0;
-            let top = bounds.origin.y.0;
+            let cy = bounds.origin.y.0 + bounds.size.height.0 / 2.0;
 
-            screens
-                .iter()
-                .find(|display| {
-                    let area = display.visible_bounds;
-                    cx >= area.origin.x.0
-                        && cx <= area.origin.x.0 + area.size.width.0
-                        && top >= area.origin.y.0
-                        && top <= area.origin.y.0 + area.size.height.0
-                })
-                .or_else(|| screens.first())
+            screens.iter().find(|display| {
+                let area = display.bounds;
+                cx >= area.origin.x.0
+                    && cx <= area.origin.x.0 + area.size.width.0
+                    && cy >= area.origin.y.0
+                    && cy <= area.origin.y.0 + area.size.height.0
+            })
         })
-        .or_else(|| screens.first())
-        .map(|display| display.visible_bounds);
+        .or_else(|| screens.first());
+
+    let work = display.map(|display| display.visible_bounds);
 
     let (work_x, work_y, work_w, work_h) = match work {
         Some(area) => (
@@ -271,22 +295,48 @@ fn place(anchor: Option<Bounds<Points>>) -> (f32, f32) {
         None => (0.0, 0.0, 1920.0, 1080.0),
     };
 
-    // 面板始终位于屏幕右侧；纵向让面板尽量靠近锚点（托盘图标 / 桌宠）
     let x = (work_x + work_w - width - GAP).max(work_x + GAP);
-    let anchor_y = anchor
-        .map(|bounds| bounds.origin.y.0)
-        .unwrap_or(work_y + work_h);
 
-    let mut y = anchor_y - height - GAP;
-    // 锚点贴着屏幕顶部（任务栏在上）时上方放不下，翻到下方
+    let (anchor_top, anchor_bottom) = anchor
+        .map(|bounds| (bounds.origin.y.0, bounds.origin.y.0 + bounds.size.height.0))
+        .unwrap_or((work_y + work_h, work_y + work_h));
+
+    let mut y = anchor_top - height - GAP;
+    // 托盘在屏幕顶缘（macOS 菜单栏）时上方放不下，翻到托盘下方
     if y < work_y + GAP {
-        y = anchor_y + GAP;
+        y = anchor_bottom + GAP;
     }
 
     let min_y = work_y + GAP;
     let max_y = (work_y + work_h - height - GAP).max(min_y);
 
     (x, y.clamp(min_y, max_y))
+}
+
+/// 没拿到托盘图标坐标时合成锚点：Windows 任务栏在工作区之下、
+/// macOS 菜单栏在工作区之上，都取屏幕右缘一条窄带。
+fn synthetic_tray_anchor(screens: &[Display]) -> Option<Bounds<Points>> {
+    let display = screens.first()?;
+    let full = display.bounds;
+    let work = display.visible_bounds;
+    let right = full.origin.x.0 + full.size.width.0;
+
+    let strip = if cfg!(target_os = "macos") {
+        let menu_h = (work.origin.y.0 - full.origin.y.0).max(24.0);
+        Bounds {
+            origin: point(Points(right - 48.0), Points(full.origin.y.0)),
+            size: size(Points(48.0), Points(menu_h)),
+        }
+    } else {
+        let work_bottom = work.origin.y.0 + work.size.height.0;
+        let bar_h = (full.origin.y.0 + full.size.height.0 - work_bottom).max(40.0);
+        Bounds {
+            origin: point(Points(right - 48.0), Points(work_bottom)),
+            size: size(Points(48.0), Points(bar_h)),
+        }
+    };
+
+    Some(strip)
 }
 
 /* ---------- 文件接收提示 ---------- */
@@ -427,31 +477,25 @@ fn pump(s: &Rc<State>) {
 
                 s.mark_inbox_seen();
             }
-            Event::RightClick { x, y } => {
-                // 分层窗口给的是物理像素，换成逻辑点再定位
-                let scale = primary_scale();
-                let anchor = Bounds {
-                    origin: point(Points(x / scale), Points(y / scale)),
-                    size: size(Points(0.0), Points(0.0)),
-                };
-                toggle_panel(s, Some(anchor));
+            Event::RightClick { .. } => {
+                // 面板钉在托盘处：右键也只把面板开到托盘位置
+                toggle_panel(s, None);
             }
             Event::Moved { x, y } => {
                 s.settings.borrow_mut().pet_position = Some((x, y));
                 s.dirty.set(true);
             }
             Event::PeerClicked(_) => {}
-            Event::Dismiss => s.ring.set(false),
+            Event::Dismiss => {
+                if !s.is_dragging() {
+                    s.ring.set(false);
+                }
+            }
+            Event::DragFiles(paths) => s.begin_file_drag(paths),
+            Event::DragLeave => s.end_file_drag(),
+            Event::FileDropped(index) => s.file_dropped(index),
         }
     }
-}
-
-fn primary_scale() -> f32 {
-    displays()
-        .first()
-        .map(|display| display.scale_factor)
-        .filter(|scale| *scale > 0.0)
-        .unwrap_or(1.0)
 }
 
 fn scene_of(s: &Rc<State>) -> Scene {
@@ -462,9 +506,15 @@ fn scene_of(s: &Rc<State>) -> Scene {
         mood: if unread > 0 { Mood::Unread } else { Mood::Idle },
         phase: 0.0,
         badge: unread > 0,
-        ring: if s.ring.get_untracked() {
+        ring: if s.is_dragging() {
+            Some(Ring {
+                peers: discs(&s.drag_ring()),
+                hover: None,
+            })
+        } else if s.ring.get_untracked() {
             Some(Ring {
                 peers: peers_for_ring(s),
+                hover: None,
             })
         } else {
             None
@@ -490,8 +540,12 @@ fn bubble_for(s: &Rc<State>) -> Option<Bubble> {
 }
 
 fn peers_for_ring(s: &Rc<State>) -> Vec<Peer> {
-    s.peers
-        .get_untracked()
+    discs(&s.peers.get_untracked())
+}
+
+/// 设备列表 → 环形头像（首字符 + 在线点），最多 8 个
+fn discs(devices: &[Device]) -> Vec<Peer> {
+    devices
         .iter()
         .take(8)
         .map(|peer| Peer {

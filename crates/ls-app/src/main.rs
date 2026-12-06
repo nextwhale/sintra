@@ -31,8 +31,35 @@ const MAIN_WINDOW: &str = r#"{
 }"#;
 
 #[cfg(target_os = "windows")]
-fn main() -> impl std::process::Termination {
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateMutexW(attrs: *const core::ffi::c_void, inherit: i32, name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+}
+
+/// 已有实例在跑就不再开第二个：双宠物窗口叠在一起，
+/// 端口被占的那个只会静默降级，拖放/收文件都会落到没服务的那份上。
+#[cfg(target_os = "windows")]
+fn already_running() -> bool {
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = "Local\\qingchuan-local-sender"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let handle = unsafe { CreateMutexW(core::ptr::null(), 0, name.as_ptr()) };
+
+    handle != 0 && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS
+}
+
+#[cfg(target_os = "windows")]
+fn main() -> std::process::ExitCode {
     init_logging();
+
+    if already_running() {
+        log::warn!("已有一个轻传在运行，这个副本直接退出");
+        return std::process::ExitCode::SUCCESS;
+    }
 
     let root = nsh_platform_windows::Root::of::<app::Root>().main_window_json(MAIN_WINDOW);
 

@@ -15,6 +15,7 @@ pub const TEXT_DARK: u32 = 0x101418;
 pub const BRAND: u32 = 0x3b82f6;
 pub const SUCCESS: u32 = 0x22c55e;
 pub const WARNING: u32 = 0xf59e0b;
+pub const DANGER: u32 = 0xef4444;
 
 /* ---------- 圆角 / 间距 / 字号 ---------- */
 
@@ -80,6 +81,19 @@ pub fn success() -> Rgba {
 
 pub fn warning() -> Rgba {
     rgb(WARNING)
+}
+
+pub fn danger() -> Rgba {
+    rgb(DANGER)
+}
+
+/// 微信式出站气泡绿（浅色 #95EC69，深色压暗保证白字可读）
+pub fn chat_out(dark: bool) -> Rgba {
+    if dark {
+        rgb(0x2c5e35)
+    } else {
+        rgb(0x95ec69)
+    }
 }
 
 pub fn white() -> Rgba {

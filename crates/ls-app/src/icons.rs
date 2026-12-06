@@ -57,6 +57,16 @@ pub enum Icon {
     List,
     /// 设置（滑杆，自绘）
     Sliders,
+    /// 发送成功（彩色圆底 + 白色勾，双色不走字体）
+    Sent,
+    /// 发送失败/被拒（彩色圆底 + 白色叉，双色不走字体）
+    Failed,
+    /// 头像徽标：电脑（自绘，小尺寸字体字形会糊）
+    Pc,
+    /// 头像徽标：手机
+    Phone,
+    /// 头像徽标：平板
+    Pad,
 }
 
 impl Icon {
@@ -70,7 +80,15 @@ impl Icon {
             Icon::Back => Some('\u{E72B}'),
             Icon::Settings => Some('\u{E713}'),
             Icon::Clock => Some('\u{E823}'),
-            Icon::Qr | Icon::List | Icon::Sliders => None,
+            // 双色徽标必须自绘；设备徽标太小，字体字形在这个尺寸会糊
+            Icon::Qr
+            | Icon::List
+            | Icon::Sliders
+            | Icon::Sent
+            | Icon::Failed
+            | Icon::Pc
+            | Icon::Phone
+            | Icon::Pad => None,
         }
     }
 }
@@ -325,6 +343,73 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
                 }
             }
         }
+        Icon::Pc => {
+            let mut builder = PathBuilder::new();
+            builder.move_to(4.0, 5.0);
+            builder.line_to(20.0, 5.0);
+            builder.line_to(20.0, 16.0);
+            builder.line_to(4.0, 16.0);
+            builder.close();
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+            for path in [line(12.0, 16.0, 12.0, 19.5), line(7.5, 19.5, 16.5, 19.5)]
+                .into_iter()
+                .flatten()
+            {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
+        Icon::Phone => {
+            let mut builder = PathBuilder::new();
+            if let Some(rect) = tiny_skia::Rect::from_ltrb(8.0, 2.5, 16.0, 21.5) {
+                builder.push_rect(rect);
+            }
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+            if let Some(path) = line(10.5, 18.5, 13.5, 18.5) {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
+        Icon::Pad => {
+            let mut builder = PathBuilder::new();
+            if let Some(rect) = tiny_skia::Rect::from_ltrb(2.5, 5.0, 21.5, 19.0) {
+                builder.push_rect(rect);
+            }
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+            if let Some(path) = circle(12.0, 16.2, 0.9) {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+            }
+        }
+        // 徽标：color 当圆底色，符号固定白色
+        Icon::Sent | Icon::Failed => {
+            if let Some(path) = circle(12.0, 12.0, 11.0) {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+            }
+
+            let mut white = Paint::default();
+            white.set_color(tiny_skia::Color::WHITE);
+            white.anti_alias = true;
+
+            let tick = Stroke {
+                width: 2.6,
+                line_cap: tiny_skia::LineCap::Round,
+                ..Stroke::default()
+            };
+
+            let strokes: [Option<tiny_skia::Path>; 2] = if kind == Icon::Sent {
+                [line(7.0, 12.6, 10.6, 16.0), line(10.6, 16.0, 17.2, 8.6)]
+            } else {
+                [line(8.4, 8.4, 15.6, 15.6), line(15.6, 8.4, 8.4, 15.6)]
+            };
+
+            for path in strokes.into_iter().flatten() {
+                pixmap.stroke_path(&path, &white, &tick, t, None);
+            }
+        }
     }
 
     straight(&pixmap)
@@ -334,6 +419,12 @@ fn line(x1: f32, y1: f32, x2: f32, y2: f32) -> Option<tiny_skia::Path> {
     let mut builder = PathBuilder::new();
     builder.move_to(x1, y1);
     builder.line_to(x2, y2);
+    builder.finish()
+}
+
+fn circle(cx: f32, cy: f32, radius: f32) -> Option<tiny_skia::Path> {
+    let mut builder = PathBuilder::new();
+    builder.push_circle(cx, cy, radius);
     builder.finish()
 }
 
@@ -413,7 +504,7 @@ fn unpremultiply(value: u8, alpha: u8) -> u8 {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 9] = [
+    const ALL: [Icon; 14] = [
         Icon::Send,
         Icon::File,
         Icon::Star,
@@ -423,6 +514,11 @@ mod tests {
         Icon::Settings,
         Icon::Clock,
         Icon::Sliders,
+        Icon::Sent,
+        Icon::Failed,
+        Icon::Pc,
+        Icon::Phone,
+        Icon::Pad,
     ];
 
     fn white() -> Rgba {

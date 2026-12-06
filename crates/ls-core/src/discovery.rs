@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ls_proto::{Message, ANNOUNCE_SECS, DISCOVER_PORT, EXPIRE_SECS, PROTO_VERSION};
+use ls_proto::{Message, WebPeer, ANNOUNCE_SECS, DISCOVER_PORT, EXPIRE_SECS, PROTO_VERSION};
 use socket2::{Domain, Protocol, Socket, Type};
 use if_addrs::IfAddr;
 
@@ -52,6 +52,8 @@ struct Seen {
 struct Inner {
     me: Mutex<Me>,
     table: Mutex<HashMap<String, Seen>>,
+    /// 宿主电脑代播的网页设备（手机浏览器接入）
+    web: Mutex<Vec<WebPeer>>,
     stop: AtomicBool,
 }
 
@@ -64,6 +66,7 @@ impl Inner {
         Self {
             me: Mutex::new(me),
             table: Mutex::new(HashMap::new()),
+            web: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
         }
     }
@@ -90,35 +93,63 @@ impl Inner {
                 platform,
                 port,
                 accepting,
+                web,
             } => {
                 let name = name.trim();
 
-                if version != PROTO_VERSION || id == me.id || name.is_empty() {
+                if version != PROTO_VERSION {
                     return;
                 }
 
                 if let Ok(mut table) = self.table.lock() {
-                    if table.len() >= MAX_PEERS && !table.contains_key(&id) {
-                        return;
+                    // 自己的广播只用来注入代播名单
+                    if id != me.id && !name.is_empty() {
+                        if table.len() >= MAX_PEERS && !table.contains_key(&id) {
+                            return;
+                        }
+
+                        log::info!("发现邻居：{name} ({id}) 来自 {}", from.ip());
+                        table.insert(
+                            id.clone(),
+                            Seen {
+                                peer: Peer {
+                                    id,
+                                    name: name.to_owned(),
+                                    ip: from.ip().to_string(),
+                                    platform,
+                                    port,
+                                    accepting,
+                                    online: true,
+                                    seen_secs: 0,
+                                },
+                                at: Instant::now(),
+                            },
+                        );
                     }
 
-                    log::info!("发现邻居：{name} ({id}) 来自 {}", from.ip());
-                    table.insert(
-                        id.clone(),
-                        Seen {
-                            peer: Peer {
-                                id,
-                                name: name.to_owned(),
-                                ip: from.ip().to_string(),
-                                platform,
-                                port,
-                                accepting,
-                                online: true,
-                                seen_secs: 0,
+                    // 宿主代播的网页设备：记成虚拟对等，ip/端口指向宿主
+                    for peer in web {
+                        if peer.id == me.id || peer.name.trim().is_empty() {
+                            continue;
+                        }
+
+                        table.insert(
+                            peer.id.clone(),
+                            Seen {
+                                peer: Peer {
+                                    id: peer.id,
+                                    name: peer.name.trim().to_owned(),
+                                    ip: from.ip().to_string(),
+                                    platform: format!("web-{}", peer.device),
+                                    port,
+                                    accepting: true,
+                                    online: true,
+                                    seen_secs: 0,
+                                },
+                                at: Instant::now(),
                             },
-                            at: Instant::now(),
-                        },
-                    );
+                        );
+                    }
                 }
             }
             Message::Bye { id, .. } => {
@@ -198,6 +229,13 @@ impl Discovery {
         }
     }
 
+    /// 更新要代播的网页设备名单（界面层从 WebHub 取活跃项喂进来）
+    pub fn set_web_peers(&self, peers: Vec<WebPeer>) {
+        if let Ok(mut web) = self.inner.web.lock() {
+            *web = peers;
+        }
+    }
+
     pub fn peers(&self) -> Vec<Peer> {
         self.inner.peers()
     }
@@ -273,8 +311,19 @@ fn run(socket: UdpSocket, inner: Arc<Inner>) {
 
         if due {
             if let Some(me) = inner.me() {
-                let message =
-                    Message::announce(&me.id, &me.name, &me.platform, me.port, me.accepting);
+                let web = inner
+                    .web
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                let message = Message::announce_with_web(
+                    &me.id,
+                    &me.name,
+                    &me.platform,
+                    me.port,
+                    me.accepting,
+                    web,
+                );
                 let bytes = message.to_bytes();
 
                 for target in &targets {
@@ -282,6 +331,10 @@ fn run(socket: UdpSocket, inner: Arc<Inner>) {
                         log::debug!("发现广播发往 {target} 失败：{error}");
                     }
                 }
+
+                // 宿主自己也记一遍网页设备：ip 用本机，推送直接打自己的服务
+                let own_ip = crate::naming::local_ipv4().unwrap_or(Ipv4Addr::LOCALHOST);
+                inner.absorb(&bytes, SocketAddr::from((own_ip, DISCOVER_PORT)));
 
                 announced_at = Some(Instant::now());
             }
@@ -351,6 +404,59 @@ mod tests {
         inner.absorb(&Message::bye("me").to_bytes(), from());
 
         assert!(inner.peers().is_empty());
+    }
+
+    #[test]
+    fn announced_web_peers_become_virtual_peers() {
+        let inner = inner();
+        let message = Message::announce_with_web(
+            "host-1",
+            "客厅台式",
+            "windows",
+            53317,
+            true,
+            vec![WebPeer {
+                id: "web-9".into(),
+                name: "活泼小鹿".into(),
+                device: "mobile".into(),
+            }],
+        );
+
+        inner.absorb(&message.to_bytes(), from());
+
+        let peers = inner.peers();
+        assert_eq!(peers.len(), 2);
+
+        let web = peers.iter().find(|peer| peer.id == "web-9").unwrap();
+        assert_eq!(web.platform, "web-mobile");
+        assert_eq!(web.ip, "192.168.1.23");
+        assert_eq!(web.port, 53317);
+        assert!(web.online);
+    }
+
+    #[test]
+    fn own_announce_still_injects_web_peers() {
+        let inner = inner();
+        let message = Message::announce_with_web(
+            "me",
+            "我自己",
+            "windows",
+            53317,
+            true,
+            vec![WebPeer {
+                id: "web-9".into(),
+                name: "扫码的手机".into(),
+                device: "pad".into(),
+            }],
+        );
+
+        inner.absorb(&message.to_bytes(), from());
+
+        let peers = inner.peers();
+
+        assert_eq!(peers.len(), 1, "自己的条目不记，代播的记");
+        assert_eq!(peers[0].id, "web-9");
+        assert_eq!(peers[0].platform, "web-pad");
     }
 
     #[test]

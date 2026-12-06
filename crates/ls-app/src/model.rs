@@ -9,6 +9,20 @@ pub enum Platform {
     Linux,
     Android,
     Ios,
+    /// 平板（原生 App）
+    Pad,
+    /// 手机浏览器接入的网页设备
+    Web,
+    /// 平板浏览器接入的网页设备
+    WebPad,
+}
+
+/// 头像徽标用的设备大类
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    Pc,
+    Mobile,
+    Pad,
 }
 
 impl Platform {
@@ -19,7 +33,37 @@ impl Platform {
             "linux" => Self::Linux,
             "android" => Self::Android,
             "ios" => Self::Ios,
+            "ipad" | "pad" => Self::Pad,
+            "web" | "web-mobile" => Self::Web,
+            "web-pad" => Self::WebPad,
             _ => Self::Windows,
+        }
+    }
+
+    /// 浏览器接入的设备：文字走宿主的 /api/push，文件不支持
+    pub fn is_web(self) -> bool {
+        matches!(self, Self::Web | Self::WebPad)
+    }
+
+    /// 落盘/广播用的字符串键
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Mac => "mac",
+            Self::Linux => "linux",
+            Self::Android => "android",
+            Self::Ios => "ios",
+            Self::Pad => "pad",
+            Self::Web => "web-mobile",
+            Self::WebPad => "web-pad",
+        }
+    }
+
+    pub fn kind(self) -> DeviceKind {
+        match self {
+            Self::Windows | Self::Mac | Self::Linux => DeviceKind::Pc,
+            Self::Android | Self::Ios | Self::Web => DeviceKind::Mobile,
+            Self::Pad | Self::WebPad => DeviceKind::Pad,
         }
     }
 }

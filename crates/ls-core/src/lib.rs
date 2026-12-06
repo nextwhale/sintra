@@ -5,5 +5,6 @@ pub mod i18n;
 pub mod naming;
 pub mod settings;
 pub mod transfer;
+pub mod webpeers;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

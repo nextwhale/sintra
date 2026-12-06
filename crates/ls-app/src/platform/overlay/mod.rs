@@ -33,7 +33,7 @@ mod backend {
 pub use paint::{Bubble, Peer, Ring, Scene};
 
 /// 主线程消费的鼠标事件；坐标都是**屏幕物理像素**
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// 点了一下宠物本体（展开 / 收起环形）
     Click,
@@ -46,6 +46,12 @@ pub enum Event {
     PeerClicked(usize),
     /// 环形展开时点到了别处（桌面 / 别的窗口），应收起
     Dismiss,
+    /// 系统文件拖入宠物窗口：主线程展开环形并暂存路径
+    DragFiles(Vec<std::path::PathBuf>),
+    /// 拖拽离开了窗口：收起环形
+    DragLeave,
+    /// 拖拽松手：`Some(n)` = 落在第 n 个头像上，把文件发给该联系人
+    FileDropped(Option<usize>),
 }
 
 pub fn start(scene: Scene, position: Option<(f32, f32)>) {

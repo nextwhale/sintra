@@ -8,17 +8,18 @@ use nsh_core::prelude::*;
 use crate::icons::{self, Icon};
 use crate::theme;
 
-/// 圆头像：品牌色 22% 叠加 + 首字符；离线整体压暗
+/// 圆头像：品牌色 22% 叠加 + 首字符；离线整体压暗、不带任何徽标
 ///
-/// 在线时右下角压一个绿色圆点，中心落在头像的圆形边线上，
-/// 用面板底色描边制造「缺口」。
-pub fn avatar(name: &str, size: f32, online: bool, dark: bool) -> impl IntoElement {
+/// 在线时右下角压一枚设备图标（PC/手机/平板，无底色无边框），整体压出头像边线，
+/// 绿色在线点再叠在图标的右下角。
+pub fn avatar(
+    name: &str,
+    size: f32,
+    online: bool,
+    dark: bool,
+    device: crate::model::DeviceKind,
+) -> impl IntoElement {
     let initial = name.chars().next().map(String::from).unwrap_or_default();
-
-    let dot = (size * 0.27).round();
-    // 圆点中心落在 45° 的边线上：半径 size/2，投影 0.707
-    let center = size / 2.0 + size * 0.354;
-    let inset = center - dot / 2.0;
 
     let base = view()
         .relative()
@@ -40,23 +41,50 @@ pub fn avatar(name: &str, size: f32, online: bool, dark: bool) -> impl IntoEleme
                 ),
         );
 
-    if online {
-        base.child(
-            view()
-                .absolute()
-                .w(px(dot))
-                .h(px(dot))
-                .rounded(px(dot / 2.0))
-                .bg(|| theme::success())
-                .border(px(2.0))
-                .border_color(move || theme::panel_bg(dark))
-                .translate_x(px(inset))
-                .translate_y(px(inset)),
-        )
-        .into_element()
-    } else {
-        base.into_element()
+    if !online {
+        return base.into_element();
     }
+
+    // 徽标只画设备图标本体：无底色、无边框、无内衬；
+    // 位置在右下压出边线的基础上再往左上回移 1/3 徽标尺寸，绿点随徽标一起走。
+    let badge = (size * 0.44).round();
+    let dot = (size * 0.20).round();
+    let bc = size / 2.0 + size * 0.44 - badge / 3.0;
+    let bx = bc - badge / 2.0;
+    let by = bx;
+    let icon_kind = match device {
+        crate::model::DeviceKind::Pc => Icon::Pc,
+        crate::model::DeviceKind::Mobile => Icon::Phone,
+        crate::model::DeviceKind::Pad => Icon::Pad,
+    };
+    // 绿点贴着图标右下角（留 35% 点径的入量）
+    let dx = bx + badge - dot * 0.35 - dot / 2.0;
+    let dy = by + badge - dot * 0.35 - dot / 2.0;
+
+    base.child(
+        view()
+            .absolute()
+            .w(px(badge))
+            .h(px(badge))
+            .items_center()
+            .justify_center()
+            .child(icons::icon(icon_kind, badge * 0.95, theme::muted()))
+            .translate_x(px(bx))
+            .translate_y(px(by)),
+    )
+    .child(
+        view()
+            .absolute()
+            .w(px(dot))
+            .h(px(dot))
+            .rounded(px(dot / 2.0))
+            .bg(|| theme::success())
+            .border(px(1.5))
+            .border_color(move || theme::panel_bg(dark))
+            .translate_x(px(dx))
+            .translate_y(px(dy)),
+    )
+    .into_element()
 }
 
 /// 胶囊标签，`active` 时品牌实底；`icon` 画在文字前

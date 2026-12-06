@@ -53,29 +53,18 @@ impl Default for Scene {
     }
 }
 
-/// 头顶气泡：发送人 + 内容，面板上只显示一行。
+/// 头顶气泡：发送人 + 内容，卡片里分两行显示。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bubble {
     pub title: String,
     pub body: String,
 }
 
-/// `{昵称}:{消息}` 的单行文本，按气泡可用宽度省略。
-pub fn bubble_text(bubble: &Bubble) -> String {
-    let text = format!("{}:{}", bubble.title, bubble.body);
-    let cut = crate::panel::ellipsize_by(&text, BUBBLE_TEXT_WIDTH - 12.0);
-
-    // 系统字体里 '…' 的字形不一定存在，浮窗里用三个点更稳
-    if cut.ends_with('…') {
-        format!("{}...", &cut[..cut.len() - '…'.len_utf8()])
-    } else {
-        cut
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Ring {
     pub peers: Vec<Peer>,
+    /// 拖文件悬停高亮的头像下标（窗口线程本地注入，不来自 App）
+    pub hover: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -199,6 +188,17 @@ fn draw_ring(pixmap: &mut Pixmap, ring: &Ring, scale: f32) {
 
         super::text::draw(pixmap, &peer.initial, cx * scale, cy * scale, 18.0 * scale);
 
+        // 拖文件悬停：亮绿色框线亮起
+        if ring.hover == Some(index) {
+            gfx::stroke(
+                pixmap,
+                &gfx::circle(cx, cy, radius + 2.2),
+                2.6,
+                (74, 222, 128, 255),
+                transform,
+            );
+        }
+
         if peer.online {
             gfx::fill(
                 pixmap,
@@ -218,18 +218,16 @@ fn draw_ring(pixmap: &mut Pixmap, ring: &Ring, scale: f32) {
 
 /* ---------- 头顶气泡 ---------- */
 
-/// 气泡在 340 画布里的位置（逻辑坐标）
-const BUBBLE_LEFT: f32 = 95.0;
-const BUBBLE_TOP: f32 = 8.0;
-const BUBBLE_WIDTH: f32 = 150.0;
-const BUBBLE_HEIGHT: f32 = 40.0;
-const BUBBLE_RADIUS: f32 = 18.0;
+/// 气泡卡片在 340 画布里的位置（逻辑坐标），水平居中于宠物头顶
+const BUBBLE_LEFT: f32 = 85.0;
+const BUBBLE_TOP: f32 = 4.0;
+const BUBBLE_WIDTH: f32 = 170.0;
+const BUBBLE_HEIGHT: f32 = 54.0;
+const BUBBLE_RADIUS: f32 = 14.0;
 /// 尾巴朝下指向宠物；点到尾巴也算点气泡
-const BUBBLE_TAIL: f32 = 16.0;
-/// 文字左右各留 20px，给省略号留位置
-const BUBBLE_TEXT_WIDTH: f32 = BUBBLE_WIDTH - 40.0;
+const BUBBLE_TAIL: f32 = 12.0;
 
-/// 点是否落在云朵上（逻辑坐标）
+/// 点是否落在气泡卡片上（逻辑坐标）
 pub fn bubble_hit(x: f32, y: f32) -> bool {
     x >= BUBBLE_LEFT
         && x <= BUBBLE_LEFT + BUBBLE_WIDTH
@@ -239,53 +237,59 @@ pub fn bubble_hit(x: f32, y: f32) -> bool {
 
 fn draw_bubble(pixmap: &mut Pixmap, bubble: &Bubble, scale: f32) {
     let transform = Transform::from_scale(scale, scale);
-    let cloud = (250, 251, 253, 246);
+    let card = (22, 25, 32, 240);
+    let cx = BUBBLE_LEFT + BUBBLE_WIDTH / 2.0;
 
-    // 尾巴：朝下指着宠物
-    let mut builder = tiny_skia::PathBuilder::new();
-    builder.move_to(155.0, BUBBLE_TOP + BUBBLE_HEIGHT - 2.0);
-    builder.line_to(185.0, BUBBLE_TOP + BUBBLE_HEIGHT - 2.0);
-    builder.line_to(170.0, BUBBLE_TOP + BUBBLE_HEIGHT + BUBBLE_TAIL - 2.0);
-    builder.close();
-    if let Some(tail) = builder.finish() {
-        gfx::fill(pixmap, &tail, cloud, transform);
-    }
-
-    // 云朵：圆角矩形 + 三个鼓包，同向 winding 并成一块
+    // 底衬投影：让卡片从任意桌面壁纸上浮起来
     gfx::fill(
         pixmap,
         &gfx::round_rect(
-            BUBBLE_LEFT,
-            BUBBLE_TOP,
-            BUBBLE_WIDTH,
-            BUBBLE_HEIGHT,
-            BUBBLE_RADIUS,
+            BUBBLE_LEFT - 1.0,
+            BUBBLE_TOP + 3.0,
+            BUBBLE_WIDTH + 2.0,
+            BUBBLE_HEIGHT + 2.0,
+            BUBBLE_RADIUS + 1.0,
         ),
-        cloud,
+        (0, 0, 0, 70),
         transform,
     );
 
-    for (cx, cy, radius) in [
-        (BUBBLE_LEFT + 34.0, BUBBLE_TOP + 8.0, 14.0),
-        (BUBBLE_LEFT + BUBBLE_WIDTH / 2.0, BUBBLE_TOP + 2.0, 18.0),
-        (BUBBLE_LEFT + BUBBLE_WIDTH - 34.0, BUBBLE_TOP + 8.0, 14.0),
-    ] {
-        let mut bumps = tiny_skia::PathBuilder::new();
-        bumps.push_circle(cx, cy, radius);
-        if let Some(path) = bumps.finish() {
-            gfx::fill(pixmap, &path, cloud, transform);
-        }
+    // 尾巴：朝下指着宠物头顶
+    let mut builder = tiny_skia::PathBuilder::new();
+    builder.move_to(cx - 9.0, BUBBLE_TOP + BUBBLE_HEIGHT - 6.0);
+    builder.line_to(cx + 9.0, BUBBLE_TOP + BUBBLE_HEIGHT - 6.0);
+    builder.line_to(cx, BUBBLE_TOP + BUBBLE_HEIGHT + BUBBLE_TAIL - 4.0);
+    builder.close();
+    if let Some(tail) = builder.finish() {
+        gfx::fill(pixmap, &tail, card, transform);
     }
 
-    super::text::line(
+    // 卡片本体 + 高光描边
+    gfx::fill(
         pixmap,
-        &bubble_text(bubble),
-        (BUBBLE_LEFT + 12.0) * scale,
-        (BUBBLE_TOP + BUBBLE_HEIGHT / 2.0) * scale,
-        13.0 * scale,
-        (BUBBLE_WIDTH - 12.0) * scale,
-        (26, 32, 44),
+        &gfx::round_rect(BUBBLE_LEFT, BUBBLE_TOP, BUBBLE_WIDTH, BUBBLE_HEIGHT, BUBBLE_RADIUS),
+        card,
+        transform,
     );
+    gfx::stroke(
+        pixmap,
+        &gfx::round_rect(
+            BUBBLE_LEFT + 0.75,
+            BUBBLE_TOP + 0.75,
+            BUBBLE_WIDTH - 1.5,
+            BUBBLE_HEIGHT - 1.5,
+            BUBBLE_RADIUS - 0.75,
+        ),
+        1.5,
+        (255, 255, 255, 46),
+        transform,
+    );
+
+    // 两行：发送人（品牌蓝）+ 正文（亮白）
+    let text_x = (BUBBLE_LEFT + 14.0) * scale;
+    let text_w = (BUBBLE_WIDTH - 28.0) * scale;
+    super::text::line(pixmap, &bubble.title, text_x, (BUBBLE_TOP + 15.0) * scale, 11.0 * scale, text_w, (122, 162, 255));
+    super::text::line(pixmap, &bubble.body, text_x, (BUBBLE_TOP + 36.0) * scale, 13.0 * scale, text_w, (233, 237, 245));
 }
 
 /* ---------- 变换 ---------- */
@@ -543,6 +547,7 @@ mod tests {
                         online: true,
                     })
                     .collect(),
+                hover: None,
             }),
             ..Scene::default()
         };
@@ -557,28 +562,31 @@ mod tests {
     }
 
     #[test]
-    fn bubble_text_is_single_line_and_ellipsized() {
-        let bubble = Bubble {
-            title: "小王".into(),
-            body: "这是一段很长很长的消息用来验证超宽时会不会省略后面的内容".into(),
+    fn bubble_card_is_opaque_inside_and_clear_outside() {
+        let scene = Scene {
+            bubble: Some(Bubble {
+                title: "小王".into(),
+                body: "这是一段很长很长的消息用来验证超宽时会不会省略后面的内容".into(),
+            }),
+            ..Scene::default()
         };
 
-        let line = bubble_text(&bubble);
+        let pixmap = render(&scene, 1.0);
 
-        assert!(!line.contains('\n'), "气泡必须是单行：{line}");
-        assert!(line.starts_with("小王:"), "{line}");
-        assert!(line.ends_with("...") || line.ends_with('…'), "{line}");
         assert!(
-            crate::panel::text_width(&line) <= 150.0,
-            "气泡文字不应超过 150px：{line}"
+            pixmap.pixel(170, 30).unwrap().alpha() > 200,
+            "卡片中心应当不透明"
         );
+        assert_eq!(pixmap.pixel(0, 0).unwrap().alpha(), 0, "画布四角必须透明");
+        assert_eq!(pixmap.pixel(60, 30).unwrap().alpha(), 0, "卡片左侧外应透明");
     }
 
     #[test]
-    fn bubble_hit_matches_cloud_bounds() {
-        assert!(bubble_hit(170.0, 20.0), "云朵中心应可点击");
-        assert!(!bubble_hit(94.0, 20.0), "云朵左侧外不应命中");
-        assert!(!bubble_hit(170.0, 80.0), "云朵下方外不应命中");
+    fn bubble_hit_matches_card_bounds() {
+        assert!(bubble_hit(170.0, 30.0), "卡片中心应可点击");
+        assert!(bubble_hit(170.0, 60.0), "尾巴应可点击");
+        assert!(!bubble_hit(70.0, 30.0), "卡片左侧外不应命中");
+        assert!(!bubble_hit(170.0, 80.0), "尾巴下方外不应命中");
     }
 
     #[test]
@@ -589,6 +597,7 @@ mod tests {
                     initial: "很".into(),
                     online: true,
                 }],
+                hover: None,
             }),
             ..Scene::default()
         };
