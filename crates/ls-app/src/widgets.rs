@@ -10,14 +10,15 @@ use crate::theme;
 
 /// 圆头像：品牌色 22% 叠加 + 首字符；离线整体压暗、不带任何徽标
 ///
-/// 在线时右下角压一枚设备图标（PC/手机/平板，无底色无边框），整体压出头像边线，
-/// 绿色在线点再叠在图标的右下角。
+/// 在线时右下角压绿色在线点；`device` 为 `Some` 时再垫一枚设备图标（PC/手机/平板，
+/// 无底色无边框），图标整体压出头像边线、绿点叠在图标右下角——聊天气泡里的头像
+/// 传 `None`，只留绿点。
 pub fn avatar(
     name: &str,
     size: f32,
     online: bool,
     dark: bool,
-    device: crate::model::DeviceKind,
+    device: Option<crate::model::DeviceKind>,
 ) -> impl IntoElement {
     let initial = name.chars().next().map(String::from).unwrap_or_default();
 
@@ -45,10 +46,32 @@ pub fn avatar(
         return base.into_element();
     }
 
+    let dot = (size * 0.20).round();
+
+    let Some(device) = device else {
+        // 无设备图标：绿点直接贴在头像 45° 边线上
+        let bc = size / 2.0 + size * 0.283;
+        let dx = bc - dot / 2.0;
+
+        return base
+            .child(
+                view()
+                    .absolute()
+                    .w(px(dot))
+                    .h(px(dot))
+                    .rounded(px(dot / 2.0))
+                    .bg(|| theme::success())
+                    .border(px(1.5))
+                    .border_color(move || theme::panel_bg(dark))
+                    .translate_x(px(dx))
+                    .translate_y(px(dx)),
+            )
+            .into_element();
+    };
+
     // 徽标只画设备图标本体：无底色、无边框、无内衬；
     // 位置在右下压出边线的基础上再往左上回移 1/3 徽标尺寸，绿点随徽标一起走。
     let badge = (size * 0.44).round();
-    let dot = (size * 0.20).round();
     let bc = size / 2.0 + size * 0.44 - badge / 3.0;
     let bx = bc - badge / 2.0;
     let by = bx;

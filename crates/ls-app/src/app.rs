@@ -10,16 +10,16 @@ use std::time::Duration;
 use nsh_core::desktop::{
     Display, WindowAttributes, WindowFrame, WindowKind, WindowLevel, WindowPosition,
 };
-use nsh_core::element::desktop::{
-    displays, open_window, set_tray, tray, window, MenuItem, TrayClickEvent,
-};
 use nsh_core::element::ImageSrc;
-use nsh_core::geometry::{point, Bounds, Points};
+use nsh_core::element::desktop::{
+    MenuItem, TrayClickEvent, displays, open_window, set_tray, tray, window,
+};
+use nsh_core::geometry::{Bounds, Points, point};
 use nsh_core::prelude::*;
 
-use crate::platform::overlay::{self, Bubble, Event, Peer, Ring, Scene};
 use crate::model::Device;
 use crate::pet::Mood;
+use crate::platform::overlay::{self, Bubble, Event, Peer, Ring, Scene};
 use crate::state::{self, State};
 
 #[component]
@@ -70,10 +70,12 @@ pub fn Root() -> impl IntoElement {
                             let next = !pause_state.accepting.get_untracked();
                             pause_state.set_accepting(next);
                         }),
-                    MenuItem::new(t.tray_pet).checked(pet_on).on_select(move || {
-                        let next = !pet_state.pet.get_untracked();
-                        pet_state.set_pet(next);
-                    }),
+                    MenuItem::new(t.tray_pet)
+                        .checked(pet_on)
+                        .on_select(move || {
+                            let next = !pet_state.pet.get_untracked();
+                            pet_state.set_pet(next);
+                        }),
                     MenuItem::separator(),
                     MenuItem::new(t.tray_quit).on_select(|| {
                         crate::state::state().save_if_dirty();
@@ -257,14 +259,14 @@ fn place(s: &Rc<State>, anchor: Option<Bounds<Points>>) -> (f32, f32) {
 
     // 本次点击的锚点优先；没有就用上次缓存的托盘位置；
     // 从没点过托盘则按任务栏/菜单栏边缘合成
-    let anchor = anchor.or_else(|| {
-        s.tray_anchor
-            .get()
-            .map(|(x, y, w, h)| Bounds {
+    let anchor = anchor
+        .or_else(|| {
+            s.tray_anchor.get().map(|(x, y, w, h)| Bounds {
                 origin: point(Points(x), Points(y)),
                 size: size(Points(w), Points(h)),
             })
-    }).or_else(|| synthetic_tray_anchor(&screens));
+        })
+        .or_else(|| synthetic_tray_anchor(&screens));
 
     // 托盘图标在任务栏/菜单栏里，可能落在工作区外，用整屏范围找显示器
     let display = anchor
@@ -379,9 +381,7 @@ fn sync_offer_window(s: &Rc<State>) {
 fn offer_place() -> (f32, f32) {
     const GAP: f32 = 8.0;
 
-    let area = displays()
-        .first()
-        .map(|display| display.visible_bounds);
+    let area = displays().first().map(|display| display.visible_bounds);
 
     let (work_x, work_y, work_w) = match area {
         Some(area) => (area.origin.x.0, area.origin.y.0, area.size.width.0),
@@ -451,14 +451,17 @@ fn pump(s: &Rc<State>) {
     for event in overlay::poll() {
         match event {
             Event::Click => {
-                // 附近一个设备都没发现时，环形是空的；改为直接把面板开到「局域网」页
-                if s.peers.get_untracked().is_empty() {
-                    log::info!("点宠物：附近没有设备，打开面板");
+                // 单击宠物：展开 / 收起「最近在线联系人」环形。
+                // 环形内容见 peers_for_ring（在线设备 + 最近聊过的联系人，最多 8 个）。
+                // 即使此刻一个设备都没发现，也照常展开——拖文件进来时可直接选最近联系人；
+                // 若既没设备也没最近联系人，环形为空，再退回打开面板的联系人页。
+                let next = !s.ring.get_untracked();
+                if next && s.ring_devices().is_empty() {
+                    log::info!("点宠物：没有在线设备也没有最近联系人，打开面板");
                     s.tab.set(crate::state::Tab::Contacts);
                     s.page.set(crate::state::Page::People);
                     toggle_panel(s, None);
                 } else {
-                    let next = !s.ring.get_untracked();
                     s.ring.set(next);
                 }
             }
@@ -485,7 +488,21 @@ fn pump(s: &Rc<State>) {
                 s.settings.borrow_mut().pet_position = Some((x, y));
                 s.dirty.set(true);
             }
-            Event::PeerClicked(_) => {}
+            Event::PeerClicked(index) => {
+                // 环形里点头像：拖放暂存时取拖放列表，否则取「在线+最近联系」列表；
+                // 打开该联系人的聊天并展开面板。
+                let devices = if s.is_dragging() {
+                    s.drag_ring()
+                } else {
+                    s.ring_devices()
+                };
+                if let Some(device) = devices.get(index) {
+                    log::info!("环形点头像：打开 {} 的聊天", device.name);
+                    s.ring.set(false);
+                    s.open_chat(&device.id);
+                    toggle_panel(s, None);
+                }
+            }
             Event::Dismiss => {
                 if !s.is_dragging() {
                     s.ring.set(false);
@@ -540,7 +557,8 @@ fn bubble_for(s: &Rc<State>) -> Option<Bubble> {
 }
 
 fn peers_for_ring(s: &Rc<State>) -> Vec<Peer> {
-    discs(&s.peers.get_untracked())
+    // 单击展开的环形 = 在线设备 + 最近聊过的联系人，与拖文件时的环形一致
+    discs(&s.ring_devices())
 }
 
 /// 设备列表 → 环形头像（首字符 + 在线点），最多 8 个
@@ -549,7 +567,12 @@ fn discs(devices: &[Device]) -> Vec<Peer> {
         .iter()
         .take(8)
         .map(|peer| Peer {
-            initial: peer.name.chars().next().map(String::from).unwrap_or_default(),
+            initial: peer
+                .name
+                .chars()
+                .next()
+                .map(String::from)
+                .unwrap_or_default(),
             online: peer.online,
         })
         .collect()

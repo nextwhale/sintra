@@ -123,5 +123,5 @@ fn swatch(label: &'static str, color: nsh_core::color::Rgba) -> impl IntoElement
 }
 
 fn avatar_sample(name: &str, online: bool) -> impl IntoElement {
-    widgets::avatar(name, 44.0, online, true, crate::model::DeviceKind::Pc)
+    widgets::avatar(name, 44.0, online, true, Some(crate::model::DeviceKind::Pc))
 }
