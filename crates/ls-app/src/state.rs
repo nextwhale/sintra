@@ -138,6 +138,9 @@ pub struct State {
     history: RefCell<HashMap<String, Vec<ChatLine>>>,
     /// 会话输入框的暂存文本：逐字输入不重绘，发送后才清空
     draft: RefCell<String>,
+    /// 每次清空草稿 +1：输入框靠它的奇偶换嵌套结构强制重挂载
+    /// （NSH 的 default_value 只在节点首挂载时生效，复用节点不会刷新文本）
+    pub rebuild_key: Cell<u64>,
     /// 下一条出站消息的编号
     line_seq: Cell<u64>,
     /// 后台发送线程回填的结果：行 id → 状态，界面轮询消费
@@ -246,6 +249,7 @@ impl State {
             clear_tick: signal(0),
             history: RefCell::new(HashMap::new()),
             draft: RefCell::new(String::new()),
+            rebuild_key: Cell::new(0),
             line_seq: Cell::new(0),
             send_results: Arc::new(std::sync::Mutex::new(HashMap::new())),
             drag_files: RefCell::new(None),
@@ -478,6 +482,7 @@ impl State {
     /// 清空输入框
     fn reset_draft(&self) {
         self.draft.replace(String::new());
+        self.rebuild_key.set(self.rebuild_key.get() + 1);
         self.clear_tick
             .set(self.clear_tick.get_untracked().wrapping_add(1));
     }

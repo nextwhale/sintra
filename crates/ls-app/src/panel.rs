@@ -404,31 +404,36 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                 .window_drag(false)
                 .child(
                     view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(3.0))
+                        .w(px(36.0))
+                        .h(px(36.0))
                         .flex_shrink_0()
-                        .py(px(6.0))
-                        .child(icons::icon(Icon::File, 14.0, theme::muted()))
-                        .child(
-                            text("发送文件")
-                                .text_size(px(theme::FS_SMALL))
-                                .text_color(|| theme::muted()),
-                        )
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.0))
+                        .border(px(1.0))
+                        .border_color(move || theme::line(dark))
+                        .child(icons::icon(Icon::SendFile, 18.0, theme::muted()))
                         .on_press(move || file_state.send_file()),
                 )
                 .child({
                     let rebuild = input_state;
 
-                    // 受控 value 不会在发送后清空输入框；改成 clear_tick 变化才
-                    // 重建（default_value 取当前草稿），逐字输入不重建、不闪
+                    // NSH 的 default_value 只在节点首次挂载时生效：发送后把
+                    // 输入框换一种嵌套结构，强制重挂载才会真正清空；
+                    // 逐字输入不动 clear_tick，不重建、不打断输入法
                     dynamic(move || {
-                        let _ = rebuild.clear_tick.get();
+                        // 读 clear_tick 建立订阅：发送后触发本 dynamic 重建
+                        let _tick = rebuild.clear_tick.get();
                         let state = rebuild.clone();
                         let submit = rebuild.clone();
 
-                        input()
+                        let field = input()
                             .flex_1()
+                            .min_h(px(36.0))
+                            .max_h(px(76.0))
+                            .multiline(true)
+                            .submit_behavior(SubmitBehavior::Submit)
+                            .placeholder("输入消息，Enter 发送")
                             .px(px(8.0))
                             .py(px(5.0))
                             .rounded(px(10.0))
@@ -439,18 +444,24 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                             .text_color(move || theme::text_color(dark))
                             .default_value(rebuild.draft_text())
                             .on_change(move |value: &str| state.set_draft(value.to_owned()))
-                            .on_submit(move |_: &str| submit.send_draft())
+                            .on_submit(move |_: &str| submit.send_draft());
+
+                        if rebuild.rebuild_key.get() % 2 == 0 {
+                            view().flex_1().child(field).into_element()
+                        } else {
+                            view().flex_1().child(view().child(field)).into_element()
+                        }
                     })
                 })
                 .child(
                     view()
+                        .h(px(36.0))
+                        .flex_shrink_0()
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .flex_shrink_0()
-                        .px(px(11.0))
-                        .py(px(6.0))
-                        .rounded(px(999.0))
+                        .px(px(13.0))
+                        .rounded(px(10.0))
                         .bg(|| theme::brand())
                         .on_press(move || send_state.send_draft())
                         .child(icons::icon(Icon::Send, 14.0, theme::white()))

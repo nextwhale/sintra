@@ -67,6 +67,8 @@ pub enum Icon {
     Phone,
     /// 头像徽标：平板
     Pad,
+    /// 发送文件（托盘 + 向上箭头，自绘）
+    SendFile,
 }
 
 impl Icon {
@@ -88,7 +90,8 @@ impl Icon {
             | Icon::Failed
             | Icon::Pc
             | Icon::Phone
-            | Icon::Pad => None,
+            | Icon::Pad
+            | Icon::SendFile => None,
         }
     }
 }
@@ -343,6 +346,22 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
                 }
             }
         }
+        // 发送文件：托盘 + 向上箭头（传递/上传的通用语义）
+        Icon::SendFile => {
+            for path in [
+                line(4.0, 14.0, 4.0, 19.5),
+                line(4.0, 19.5, 20.0, 19.5),
+                line(20.0, 19.5, 20.0, 14.0),
+                line(12.0, 16.5, 12.0, 4.0),
+                line(12.0, 4.0, 7.5, 8.5),
+                line(12.0, 4.0, 16.5, 8.5),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
         Icon::Pc => {
             let mut builder = PathBuilder::new();
             builder.move_to(4.0, 5.0);
@@ -504,7 +523,7 @@ fn unpremultiply(value: u8, alpha: u8) -> u8 {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 14] = [
+    const ALL: [Icon; 15] = [
         Icon::Send,
         Icon::File,
         Icon::Star,
@@ -519,6 +538,7 @@ mod tests {
         Icon::Pc,
         Icon::Phone,
         Icon::Pad,
+        Icon::SendFile,
     ];
 
     fn white() -> Rgba {
