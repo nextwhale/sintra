@@ -14,14 +14,15 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use nsh_core::element::run_on_main_thread;
 use nsh_platform_macos::objc2::{
     ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel, rc::Retained,
-    runtime::AnyObject,
+    runtime::{AnyClass, AnyObject, Bool, ProtocolObject},
 };
 use nsh_platform_macos::objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSFloatingWindowLevel, NSGraphicsContext, NSScreen,
-    NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSDraggingInfo, NSDragOperation, NSEvent, NSFloatingWindowLevel,
+    NSGraphicsContext, NSPasteboardTypeFileURL, NSScreen, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use nsh_platform_macos::objc2_foundation::{
-    NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSTimer,
+    NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSTimer,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -83,6 +84,8 @@ struct Local {
     /// 当前窗口边长（逻辑点），扩展/收起时用来保持中心不动
     side: f32,
     lbutton: bool,
+    /// 文件拖到第几个头像上（None = 不在头像上）
+    drag_hover: Option<usize>,
 }
 
 /* ---------- AppKit 视图与定时器 ---------- */
@@ -150,6 +153,40 @@ define_class!(
                 y: y * scale,
             });
         }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            dragging_updated_body(sender)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            dragging_updated_body(sender)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _sender: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            LOCAL.with(|cell| cell.borrow_mut().drag_hover = None);
+            shared().events.push_back(Event::DragLeave);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
+            let index = drop_hit(&sender.draggingLocation());
+            let pasteboard = sender.draggingPasteboard();
+            let objects = unsafe { pasteboard.readObjectsForClasses_options(&pasteboard_classes(), None) };
+            let paths = objects
+                .map(|array| crate::state::drop_paths(&array))
+                .unwrap_or_default();
+
+            if paths.is_empty() {
+                return false.into();
+            }
+
+            shared().events.push_back(Event::FileDropped(index));
+            DRAG_PATHS.with(|cell| *cell.borrow_mut() = Some(paths));
+            true.into()
+        }
     }
 );
 
@@ -192,7 +229,10 @@ pub fn update(scene: Scene) {
 }
 
 pub fn poll() -> Vec<Event> {
-    shared().events.drain(..).collect()
+    let events: Vec<Event> = shared().events.drain(..).collect();
+
+    // `performDragOperation` 暂存的路径留给 app 层读；下一帧渲染前清掉
+    events
 }
 
 pub fn set_visible(visible: bool) {
@@ -235,6 +275,9 @@ fn init_window() {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         window.setHasShadow(false);
         window.setLevel(NSFloatingWindowLevel);
+        // 文件拖进宠物窗口要能落地：内容视图注册文件 URL 类型
+        let types = NSArray::from_slice(&[NSPasteboardTypeFileURL]);
+        view.registerForDraggedTypes(&types);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary
@@ -310,7 +353,15 @@ fn tick_main() {
 
     let pos = state.pos;
     let ring_shown = state.scene.ring.is_some();
-    let pixmap = paint::render(&state.scene, scale);
+
+    // 拖拽悬停高亮由窗口线程本地注入，App 侧不需要感知
+    let hover = LOCAL.with(|cell| cell.borrow().drag_hover);
+    let mut scene = state.scene.clone();
+    if let Some(ring) = scene.ring.as_mut() {
+        ring.hover = hover;
+    }
+
+    let pixmap = paint::render(&scene, scale);
     let alpha: Vec<u8> = pixmap.data().chunks_exact(4).map(|p| p[3]).collect();
     let alpha_width = pixmap.width();
 
@@ -341,10 +392,12 @@ fn tick_main() {
         let local_y = (cursor.1 - pos.1) * scale;
         let a = paint::alpha_at(&alpha, alpha_width, local_x.round() as i32, local_y.round() as i32);
 
-        // 有键按着时不改穿透，否则按下与抬起会落到不同窗口
+        // 有键按着时不改穿透，否则按下与抬起会落到不同窗口；
+        // 外部文件拖拽悬停时也不穿透，否则松手会落到别的窗口
         let buttons = NSEvent::pressedMouseButtons();
         let holding = buttons != 0;
-        let want = paint::pass_through(a) && !local.dragging && !holding;
+        let hover = local.drag_hover.is_some();
+        let want = paint::pass_through(a) && !local.dragging && !holding && !hover;
 
         let pressed = buttons & 1 != 0 && !local.lbutton;
         local.lbutton = buttons & 1 != 0;
@@ -463,6 +516,49 @@ fn end_drag() {
 }
 
 /* ---------- 工具 ---------- */
+
+/// 拖拽悬停：更新本地的 hover 头像下标；始终接受 Copy
+fn dragging_updated_body(sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+    let point = sender.draggingLocation();
+    let index = drop_hit(&point);
+    LOCAL.with(|cell| cell.borrow_mut().drag_hover = index);
+    NSDragOperation::Copy
+}
+
+/// 拖放悬停头像 → 主线程渲染高亮。和 Windows 一样由窗口线程本地注入。
+/// 注意窗口内容用了 flipped 视图，AppKit 的 draggingLocation 以左上为原点，
+/// 换算前先把 y 翻回窗口左上坐标系。
+fn drop_hit(point: &NSPoint) -> Option<usize> {
+    let state = shared();
+    let ring = state.scene.ring.as_ref()?;
+    let scale = if state.scale > 0.0 { state.scale } else { 1.0 };
+
+    paint::avatar_hit(
+        ring.peers.len(),
+        point.x as f32 / scale,
+        point.y as f32 / scale,
+    )
+}
+
+/// 剪贴板里能当文件拖的对象类（NSURL）
+fn pasteboard_classes() -> Retained<NSArray<AnyClass>> {
+    use nsh_platform_macos::objc2::runtime::AnyClass;
+    use nsh_platform_macos::objc2_foundation::NSURL;
+
+    let class: &'static AnyClass = NSURL::class();
+    NSArray::from_slice(&[class])
+}
+
+/// 拖放松手时的文件路径，供 `poll()` 后注入事件
+pub fn take_drag_paths() -> Option<Vec<std::path::PathBuf>> {
+    DRAG_PATHS.with(|cell| cell.borrow_mut().take())
+}
+
+thread_local! {
+    /// `performDragOperation` 在 AppKit 回调里，`poll()` 从主线程取
+    static DRAG_PATHS: RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { RefCell::new(None) };
+}
 
 fn window() -> Option<Retained<NSWindow>> {
     WINDOW.with(|cell| cell.borrow().clone())

@@ -616,6 +616,32 @@ mod tests {
     }
 
     #[test]
+    fn drop_hit_maps_screen_point_to_avatar() {
+        // 与 mac.rs 的 drop_hit 同一套公式；state 是私有的，测试放这里
+        struct State {
+            pos: (f32, f32),
+            scale: f32,
+        }
+
+        fn drop_hit(state: &State, count: usize, screen: (f32, f32)) -> Option<usize> {
+            avatar_hit(
+                count,
+                (screen.0 - state.pos.0) / state.scale,
+                (screen.1 - state.pos.1) / state.scale,
+            )
+        }
+
+        let state = State {
+            pos: (100.0, 100.0),
+            scale: 2.0,
+        };
+        let (x, y) = avatar_center(2, 4);
+        let hit = drop_hit(&state, 4, (100.0 + x * 2.0, 100.0 + y * 2.0));
+        assert_eq!(hit, Some(2), "屏幕坐标换算后应命中第三个头像");
+        assert_eq!(drop_hit(&state, 4, (100.0, 100.0)), None, "左上角不是头像");
+    }
+
+    #[test]
     fn avatar_hit_test_matches_layout() {
         let (x, y) = avatar_center(1, 4);
         assert_eq!(avatar_hit(4, x, y), Some(1), "点中第二个头像");
