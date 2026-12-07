@@ -1,4 +1,4 @@
-﻿//! 分层窗口本体：独立线程 + `UpdateLayeredWindow` 逐像素 alpha。
+//! 分层窗口本体：独立线程 + `UpdateLayeredWindow` 逐像素 alpha。
 //!
 //! 思路：窗口用 `WS_EX_LAYERED` 建出来，每 16ms 由 `WM_TIMER` 触发一帧：
 //! tiny-skia 把宠物画进 premultiplied BGRA 位图，`UpdateLayeredWindow` 交给 DWM
@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tiny_skia::Pixmap;
 
-use super::{paint, Event, Scene};
+use super::{Event, Scene, paint};
 
 /* ---------- Win32 常量 ---------- */
 const WS_POPUP: u32 = 0x8000_0000;
@@ -58,7 +58,6 @@ const E_NOINTERFACE: i32 = -2_147_221_008; // 0x80004002
 const CF_HDROP: u16 = 15;
 const DVASPECT_CONTENT: u32 = 1;
 const TYMED_HDROP: u32 = 1;
-const DROPEFFECT_NONE: u32 = 0;
 const DROPEFFECT_COPY: u32 = 1;
 
 /* ---------- 与主线程共享的状态 ---------- */
@@ -121,6 +120,12 @@ struct Local {
     frames: u32,
     /// 文件拖拽正悬停在第几个头像上（亮绿框线）
     drag_hover: Option<usize>,
+    /// 有文件正在本窗口上方拖动：期间禁止透明穿透，
+    /// 否则 WS_EX_TRANSPARENT 会让 OLE 拖放命中测试跳过窗口，drag_enter 根本不触发
+    drop_active: bool,
+    /// 当前窗口矩形边长（物理像素）：必须跟住分层表面，否则矩形外的像素点不到、
+    /// OLE 拖放的命中测试也找不到窗口
+    rect_side: i32,
 }
 
 impl Default for Local {
@@ -143,6 +148,8 @@ impl Default for Local {
             dismissed: false,
             frames: 0,
             drag_hover: None,
+            drop_active: false,
+            rect_side: 0,
         }
     }
 }
@@ -215,7 +222,12 @@ fn ensure_thread() {
         }
     };
 
-    if spawn && std::thread::Builder::new().name("ls-overlay".into()).spawn(run).is_err() {
+    if spawn
+        && std::thread::Builder::new()
+            .name("ls-overlay".into())
+            .spawn(run)
+            .is_err()
+    {
         shared().alive = false;
     }
 }
@@ -373,11 +385,7 @@ fn tick(hwnd: isize) {
 
     // 展开/收起环形（或冒气泡）时窗口边长变了：把左上角反推回来，宠物本体中心别跳
     let expanded = state.scene.ring.is_some() || state.scene.bubble.is_some();
-    let side = if expanded {
-        paint::RING
-    } else {
-        paint::PET
-    };
+    let side = if expanded { paint::RING } else { paint::PET };
     let physical = (side * scale).round() as i32;
     let previous = LOCAL.with(|cell| cell.borrow().width);
 
@@ -410,6 +418,24 @@ fn tick(hwnd: isize) {
 
         present(hwnd, &mut local, &pixmap, pos);
 
+        // 窗口矩形跟住分层表面尺寸：命中测试按窗口矩形算，矩形停在初始值的话，
+        // 高 DPI 下宠物本体点不着，环形头像永远收不到点击，OLE 拖放也进不来
+        if local.width > 0 && local.width != local.rect_side {
+            local.rect_side = local.width;
+
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    pos.0,
+                    pos.1,
+                    local.width,
+                    local.height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+
         // 锁屏、全屏切换之后系统可能把分层窗口藏起来；隔一阵查一次，自己亮回来
         local.frames = local.frames.wrapping_add(1);
 
@@ -430,7 +456,8 @@ fn tick(hwnd: isize) {
         let holding = unsafe { GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) } as u16
             & 0x8000
             != 0;
-        let want = paint::pass_through(alpha) && !local.dragging && !holding;
+        // 文件拖放期间保持可命中：透明穿透会让 OLE 拖放命中测试跳过窗口
+        let want = paint::pass_through(alpha) && !local.dragging && !holding && !local.drop_active;
 
         // 环形展开时，点在宠物与头像之外（桌面、别的窗口）就该收起。
         // 窗口是 NOACTIVATE 的，收不到「失焦」，只能看全局左键。
@@ -570,10 +597,7 @@ fn end_drag(hwnd: isize) {
     });
 
     if moved {
-        let pos = (
-            origin.0 + cursor.0 - from.0,
-            origin.1 + cursor.1 - from.1,
-        );
+        let pos = (origin.0 + cursor.0 - from.0, origin.1 + cursor.1 - from.1);
 
         shared().pos = pos;
         // 抬起位置就是最终位置，先落地再做命中测试
@@ -651,7 +675,9 @@ fn present(hwnd: isize, local: &mut Local, pixmap: &Pixmap, pos: (i32, i32)) {
     }
 
     local.alpha.clear();
-    local.alpha.extend(bgra.chunks_exact(4).map(|pixel| pixel[3]));
+    local
+        .alpha
+        .extend(bgra.chunks_exact(4).map(|pixel| pixel[3]));
     local.alpha_width = width as u32;
 
     unsafe {
@@ -662,17 +688,16 @@ fn present(hwnd: isize, local: &mut Local, pixmap: &Pixmap, pos: (i32, i32)) {
             source_constant_alpha: 255,
             alpha_format: AC_SRC_ALPHA,
         };
-        let dst = POINT {
-            x: pos.0,
-            y: pos.1,
-        };
+        let dst = POINT { x: pos.0, y: pos.1 };
         let size = SIZE {
             cx: width,
             cy: height,
         };
         let src = POINT { x: 0, y: 0 };
 
-        UpdateLayeredWindow(hwnd, screen, &dst, &size, local.dc, &src, 0, &blend, ULW_ALPHA);
+        UpdateLayeredWindow(
+            hwnd, screen, &dst, &size, local.dc, &src, 0, &blend, ULW_ALPHA,
+        );
         ReleaseDC(0, screen);
     }
 }
@@ -740,11 +765,7 @@ fn release_dib(local: &mut Local) {
 fn dpi_scale(hwnd: isize) -> f32 {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
 
-    if dpi == 0 {
-        1.0
-    } else {
-        dpi as f32 / 96.0
-    }
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
 }
 
 fn cursor_pos() -> (i32, i32) {
@@ -863,11 +884,17 @@ unsafe extern "system" fn dt_query_interface(
 }
 
 unsafe extern "system" fn dt_add_ref(_: *mut c_void) -> u32 {
-    DROP_TARGET.refcount.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    DROP_TARGET
+        .refcount
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1
 }
 
 unsafe extern "system" fn dt_release(_: *mut c_void) -> u32 {
-    DROP_TARGET.refcount.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) - 1
+    DROP_TARGET
+        .refcount
+        .fetch_sub(1, std::sync::atomic::Ordering::Relaxed)
+        - 1
 }
 
 /// 拖拽点落在环形第几个头像上（屏幕物理坐标 → 逻辑坐标）
@@ -893,16 +920,18 @@ unsafe extern "system" fn dt_drag_enter(
 ) -> i32 {
     let paths = unsafe { extract_paths(data_obj) };
 
-    log::info!(
-        "拖放进入宠物：{} 个文件",
-        paths.len()
-    );
+    log::info!("拖放进入宠物：{} 个文件", paths.len());
 
+    // 拖文件进来就把窗口保持为可命中，防止透明穿透导致后续 drag_over/drop 收不到
+    LOCAL.with(|cell| {
+        let mut local = cell.borrow_mut();
+        local.drop_active = true;
+        local.drag_hover = drop_hit(pt);
+    });
     if !paths.is_empty() {
         push(Event::DragFiles(paths));
     }
-
-    LOCAL.with(|cell| cell.borrow_mut().drag_hover = drop_hit(pt));
+    // 首帧环形还没展开，drop_hit 必为 None；这里无条件接受，让拖动继续
     unsafe { *effect = DROPEFFECT_COPY };
 
     S_OK
@@ -915,14 +944,24 @@ unsafe extern "system" fn dt_drag_over(
     effect: *mut u32,
 ) -> i32 {
     let hover = drop_hit(pt);
-    LOCAL.with(|cell| cell.borrow_mut().drag_hover = hover);
-    unsafe { *effect = if hover.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+    LOCAL.with(|cell| {
+        let mut local = cell.borrow_mut();
+        local.drop_active = true;
+        local.drag_hover = hover;
+    });
+    // 只要还在窗口上就接受拖动：鼠标在宠物中心而非头像上时 None 也返回 COPY，
+    // 否则系统会取消拖放，用户没机会把文件挪到刚展开的头像上
+    unsafe { *effect = DROPEFFECT_COPY };
 
     S_OK
 }
 
 unsafe extern "system" fn dt_drag_leave(_: *mut c_void) -> i32 {
-    LOCAL.with(|cell| cell.borrow_mut().drag_hover = None);
+    LOCAL.with(|cell| {
+        let mut local = cell.borrow_mut();
+        local.drag_hover = None;
+        local.drop_active = false;
+    });
     push(Event::DragLeave);
 
     S_OK
@@ -937,9 +976,13 @@ unsafe extern "system" fn dt_drop(
 ) -> i32 {
     let index = drop_hit(pt);
     log::info!("拖放松手：命中头像 {index:?}");
-    LOCAL.with(|cell| cell.borrow_mut().drag_hover = None);
+    LOCAL.with(|cell| {
+        let mut local = cell.borrow_mut();
+        local.drag_hover = None;
+        local.drop_active = false;
+    });
     push(Event::FileDropped(index));
-    unsafe { *effect = if index.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+    unsafe { *effect = DROPEFFECT_COPY };
 
     S_OK
 }

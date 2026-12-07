@@ -1,4 +1,4 @@
-﻿//! 全局界面状态：响应式信号 + 持久化存储。
+//! 全局界面状态：响应式信号 + 持久化存储。
 //!
 //! NSH 的信号在主线程上创建，窗口内容闭包与托盘回调共享同一份；
 //! 非响应式的东西（设置、联系人、窗口句柄）放在 `RefCell` 里。
@@ -96,7 +96,6 @@ pub struct State {
     /// 发送成功后 `set` 一次，让输入框重建来清空
     pub clear_tick: Signal<u32>,
     /// 语言下拉是否展开
-
     pub settings: RefCell<Settings>,
     pub store: Store,
     pub contacts: ContactStore,
@@ -157,8 +156,11 @@ impl State {
         let mut settings = store.load();
 
         // 收件目录统一用英文名：旧版本存的是「轻传」，这里迁一次并落盘
-        let migrated_dir =
-            settings.download_dir.file_name().and_then(|name| name.to_str()) == Some("轻传");
+        let migrated_dir = settings
+            .download_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some("轻传");
 
         if migrated_dir {
             settings.download_dir = ls_core::settings::default_download_dir();
@@ -200,10 +202,7 @@ impl State {
         .ok();
 
         if let Some(ip) = ls_core::naming::local_ipv4() {
-            log::info!(
-                "手机端入口：http://{ip}:{}/m",
-                ls_core::transfer::PORT
-            );
+            log::info!("手机端入口：http://{ip}:{}/m", ls_core::transfer::PORT);
         }
 
         Self {
@@ -350,7 +349,8 @@ impl State {
             self.seen.set(total);
         }
 
-        self.unread.set(total.saturating_sub(self.seen.get()).min(99) as u32);
+        self.unread
+            .set(total.saturating_sub(self.seen.get()).min(99) as u32);
     }
 
     /// 把待确认的文件提议同步到界面；只在真变了的时候写
@@ -407,7 +407,12 @@ impl State {
     pub fn active_peer(&self) -> Option<Device> {
         let id = self.active.get_untracked()?;
 
-        if let Some(peer) = self.peers.get_untracked().into_iter().find(|peer| peer.id == id) {
+        if let Some(peer) = self
+            .peers
+            .get_untracked()
+            .into_iter()
+            .find(|peer| peer.id == id)
+        {
             return Some(peer);
         }
 
@@ -557,7 +562,8 @@ impl State {
                     log::info!("{web_id} 是网页设备，收不了文件");
                     LineStatus::Failed
                 }
-                Some(path) => match ls_core::transfer::send_file(&ip, port, &from, &from_id, &path) {
+                Some(path) => match ls_core::transfer::send_file(&ip, port, &from, &from_id, &path)
+                {
                     Ok(ls_core::transfer::FileResult::Delivered) => LineStatus::Sent,
                     Ok(ls_core::transfer::FileResult::Declined) => {
                         log::info!("{ip}:{port} 拒收了文件");
@@ -681,8 +687,10 @@ impl State {
         self.drag_peers.borrow().clone()
     }
 
-    /// 文件拖入宠物窗口：暂存路径，展开「在线 + 最近联系」环形
-    pub fn begin_file_drag(&self, paths: Vec<std::path::PathBuf>) {
+    /// 「在线设备 + 最近聊过的联系人」组合，最多 8 个。
+    /// 单击宠物展开的环形与拖文件时的环形共用这一份列表，
+    /// 让用户点开就是最近可能要联系的人，而不是只显示当前广播到的设备。
+    pub fn ring_devices(&self) -> Vec<Device> {
         let mut devices: Vec<Device> = self
             .peers
             .get_untracked()
@@ -721,7 +729,12 @@ impl State {
         }
 
         devices.truncate(8);
-        self.drag_peers.replace(devices);
+        devices
+    }
+
+    /// 文件拖入宠物窗口：暂存路径，展开「在线 + 最近联系」环形
+    pub fn begin_file_drag(&self, paths: Vec<std::path::PathBuf>) {
+        self.drag_peers.replace(self.ring_devices());
         self.drag_files.replace(Some(paths));
         self.ring.set(true);
     }
@@ -892,7 +905,12 @@ impl State {
             return "手机".to_owned();
         }
 
-        if let Some(peer) = self.peers.get_untracked().into_iter().find(|peer| peer.id == id) {
+        if let Some(peer) = self
+            .peers
+            .get_untracked()
+            .into_iter()
+            .find(|peer| peer.id == id)
+        {
             return peer.name;
         }
 
@@ -911,7 +929,13 @@ impl State {
             .get_untracked()
             .into_iter()
             .find(|contact| contact.peer_id == id)
-            .map(|contact| if contact.name.is_empty() { id.to_owned() } else { contact.name })
+            .map(|contact| {
+                if contact.name.is_empty() {
+                    id.to_owned()
+                } else {
+                    contact.name
+                }
+            })
             .unwrap_or_else(|| id.to_owned())
     }
 
@@ -1015,10 +1039,7 @@ pub fn state() -> Rc<State> {
 fn same_peers(old: &[Device], new: &[Device]) -> bool {
     old.len() == new.len()
         && old.iter().zip(new).all(|(old, new)| {
-            old.id == new.id
-                && old.name == new.name
-                && old.ip == new.ip
-                && old.online == new.online
+            old.id == new.id && old.name == new.name && old.ip == new.ip && old.online == new.online
         })
 }
 
@@ -1046,7 +1067,8 @@ fn platform_key() -> &'static str {
 
 /// 启动参数 `--lang=ko` > 设置里的 `lang_override` > 跟随系统
 pub fn resolve_lang(settings: &Settings) -> Lang {
-    if let Some(tag) = std::env::args().find_map(|arg| arg.strip_prefix("--lang=").map(String::from))
+    if let Some(tag) =
+        std::env::args().find_map(|arg| arg.strip_prefix("--lang=").map(String::from))
     {
         return Lang::from_tag(&tag);
     }
@@ -1147,13 +1169,12 @@ pub(crate) fn filter_contacts(
         .collect()
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crate::model::Platform;
     use super::*;
+    use crate::model::Platform;
 
     fn device(id: &str, online: bool) -> Device {
         Device {
@@ -1236,7 +1257,10 @@ mod tests {
         let sorted = sort_contacts(devices, &favorites, &history);
         let ids: Vec<&str> = sorted.iter().map(|d| d.id.as_str()).collect();
 
-        assert_eq!(ids, vec!["online", "fav-offline", "recent-offline", "never-offline"]);
+        assert_eq!(
+            ids,
+            vec!["online", "fav-offline", "recent-offline", "never-offline"]
+        );
     }
 
     #[test]

@@ -1,11 +1,11 @@
-﻿//! 托盘弹出的玻璃面板：消息、联系人、扫码、设置。
+//! 托盘弹出的玻璃面板：消息、联系人、扫码、设置。
 
 mod contacts;
 mod messages;
 
 use std::rc::Rc;
 
-use ls_core::i18n::{tr, Lang, Tr};
+use ls_core::i18n::{Lang, Tr, tr};
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
@@ -145,7 +145,13 @@ fn offer_button(
         .child(
             text(label)
                 .text_size(px(theme::FS_SMALL))
-                .text_color(move || if primary { theme::white() } else { theme::muted() }),
+                .text_color(move || {
+                    if primary {
+                        theme::white()
+                    } else {
+                        theme::muted()
+                    }
+                }),
         )
         .on_press(move || on_press())
 }
@@ -304,7 +310,6 @@ fn people(s: Rc<State>, t: &'static Tr, dark: bool) -> AnyElement {
     }
 }
 
-
 /// 「刚刚 / N 分钟前 / N 小时前」
 pub(crate) fn ago(at: std::time::Instant) -> String {
     match at.elapsed().as_secs() {
@@ -317,9 +322,15 @@ pub(crate) fn ago(at: std::time::Instant) -> String {
 /// 和某个联系人的会话页：发文字、发文件、收藏
 fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
     let peer = s.active_peer();
-    let name = peer.as_ref().map(|peer| peer.name.clone()).unwrap_or_default();
+    let name = peer
+        .as_ref()
+        .map(|peer| peer.name.clone())
+        .unwrap_or_default();
     let online = peer.as_ref().map(|peer| peer.online).unwrap_or(false);
-    let peer_id = peer.as_ref().map(|peer| peer.id.clone()).unwrap_or_default();
+    let peer_id = peer
+        .as_ref()
+        .map(|peer| peer.id.clone())
+        .unwrap_or_default();
     let favorite = s.is_favorite(&peer_id);
 
     let back_state = s.clone();
@@ -359,9 +370,11 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                     26.0,
                     online,
                     dark,
-                    peer.as_ref()
-                        .map(|peer| peer.platform.kind())
-                        .unwrap_or(crate::model::DeviceKind::Pc),
+                    Some(
+                        peer.as_ref()
+                            .map(|peer| peer.platform.kind())
+                            .unwrap_or(crate::model::DeviceKind::Pc),
+                    ),
                 ))
                 .child(
                     text(ellipsize(&name))
@@ -427,15 +440,18 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                         let state = rebuild.clone();
                         let submit = rebuild.clone();
 
+                        // 高度按「行数 × 行高」精确控制：实测 13px 字体行高约 17px，
+                        // 3 行 = 51，加 py(3×2) 与边框(1×2) ≈ 59。
+                        // 之前 76/70 都按 21px 行高估大了，外框看着像 3.7 行。
                         let field = input()
                             .flex_1()
-                            .min_h(px(36.0))
-                            .max_h(px(76.0))
+                            .min_h(px(30.0))
+                            .max_h(px(59.0))
                             .multiline(true)
                             .submit_behavior(SubmitBehavior::Submit)
                             .placeholder("输入消息，Enter 发送")
                             .px(px(8.0))
-                            .py(px(5.0))
+                            .py(px(3.0))
                             .rounded(px(10.0))
                             .bg(move || theme::panel_bg(dark))
                             .border(px(1.0))
@@ -492,32 +508,29 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
 
     // 微信式排版：收左发右、两侧头像、间隔超 5 分钟居中显示时间
     let peer = s.active_peer();
-    let peer_name = peer.as_ref().map(|peer| peer.name.clone()).unwrap_or_default();
-    let peer_online = peer.as_ref().map(|peer| peer.online).unwrap_or(false);
-    let peer_kind = peer
+    let peer_name = peer
         .as_ref()
-        .map(|peer| peer.platform.kind())
-        .unwrap_or(crate::model::DeviceKind::Pc);
+        .map(|peer| peer.name.clone())
+        .unwrap_or_default();
+    let peer_online = peer.as_ref().map(|peer| peer.online).unwrap_or(false);
     let self_name = s.name.get_untracked();
 
     let mut column = view().flex_col().gap(px(10.0)).w_full();
     let mut prev: Option<std::time::Instant> = None;
 
     for line in &lines {
-        let show_time = prev
-            .map_or(true, |at| line.at.saturating_duration_since(at).as_secs() > 300);
+        let show_time = prev.map_or(true, |at| {
+            line.at.saturating_duration_since(at).as_secs() > 300
+        });
         prev = Some(line.at);
 
         if show_time {
             column = column.child(
-                view()
-                    .w_full()
-                    .items_center()
-                    .child(
-                        text(ago(line.at))
-                            .text_size(px(theme::FS_SMALL - 2.0))
-                            .text_color(|| theme::muted()),
-                    ),
+                view().w_full().items_center().child(
+                    text(ago(line.at))
+                        .text_size(px(theme::FS_SMALL - 2.0))
+                        .text_color(|| theme::muted()),
+                ),
             );
         }
 
@@ -526,34 +539,30 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
         let status = line.status;
 
         // 气泡宽度随内容伸缩，最宽 168（面板 300 - 头像 - 边距）
-        let mut inner = view()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                text(body)
-                    .max_w(px(168.0))
-                    .text_size(px(theme::FS_SMALL + 1.0))
-                    .text_color(move || theme::text_color(dark)),
-            );
+        let mut inner = view().flex_row().items_center().gap(px(6.0)).child(
+            text(body)
+                .max_w(px(168.0))
+                .text_size(px(theme::FS_SMALL + 1.0))
+                .text_color(move || theme::text_color(dark)),
+        );
 
         if outgoing {
             inner = match status {
-                LineStatus::Sending => inner.child(
-                    view()
-                        .flex_shrink_0()
-                        .child(icons::icon(Icon::Clock, 12.0, theme::muted())),
-                ),
-                LineStatus::Sent => inner.child(
-                    view()
-                        .flex_shrink_0()
-                        .child(icons::icon(Icon::Sent, 13.0, theme::success())),
-                ),
-                LineStatus::Failed => inner.child(
-                    view()
-                        .flex_shrink_0()
-                        .child(icons::icon(Icon::Failed, 13.0, theme::danger())),
-                ),
+                LineStatus::Sending => inner.child(view().flex_shrink_0().child(icons::icon(
+                    Icon::Clock,
+                    12.0,
+                    theme::muted(),
+                ))),
+                LineStatus::Sent => inner.child(view().flex_shrink_0().child(icons::icon(
+                    Icon::Sent,
+                    13.0,
+                    theme::success(),
+                ))),
+                LineStatus::Failed => inner.child(view().flex_shrink_0().child(icons::icon(
+                    Icon::Failed,
+                    13.0,
+                    theme::danger(),
+                ))),
             };
         }
 
@@ -579,9 +588,9 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
             .child(inner);
 
         let avatar = if outgoing {
-            widgets::avatar(&self_name, 30.0, true, dark, crate::model::DeviceKind::Pc)
+            widgets::avatar(&self_name, 30.0, true, dark, None)
         } else {
-            widgets::avatar(&peer_name, 30.0, peer_online, dark, peer_kind)
+            widgets::avatar(&peer_name, 30.0, peer_online, dark, None)
         };
 
         column = column.child(if outgoing {
@@ -679,11 +688,7 @@ fn qr(dark: bool) -> impl IntoElement {
             .rounded(px(theme::RADIUS_ITEM))
             .bg(|| theme::white())
             .p(px(10.0))
-            .child(
-                image(source)
-                    .w(px(crate::qr::SIZE))
-                    .h(px(crate::qr::SIZE)),
-            )
+            .child(image(source).w(px(crate::qr::SIZE)).h(px(crate::qr::SIZE)))
             .into_element(),
         None => view()
             .w(px(crate::qr::SIZE + 20.0))
@@ -906,7 +911,6 @@ fn lang_page(s: Rc<State>, dark: bool) -> impl IntoElement {
         )
 }
 
-
 fn skin_choice(label: &'static str, skin: Skin, s: Rc<State>) -> impl IntoElement {
     let active = s.skin.get() == skin;
 
@@ -933,7 +937,13 @@ fn skin_choice(label: &'static str, skin: Skin, s: Rc<State>) -> impl IntoElemen
         .child(
             text(label)
                 .text_size(px(theme::FS_SMALL))
-                .text_color(move || if active { theme::white() } else { theme::muted() }),
+                .text_color(move || {
+                    if active {
+                        theme::white()
+                    } else {
+                        theme::muted()
+                    }
+                }),
         )
         .on_press(move || s.set_skin(skin))
 }

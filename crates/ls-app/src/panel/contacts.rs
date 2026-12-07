@@ -193,7 +193,7 @@ fn tile(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoEle
         .items_center()
         .gap(px(6.0))
         .on_press(move || on_open())
-        .child(widgets::avatar(&name, 44.0, peer.online, dark, peer.platform.kind()))
+        .child(widgets::avatar(&name, 44.0, peer.online, dark, Some(peer.platform.kind())))
         .child(
             text(ellipsize(&name))
                 .w(px(84.0))
@@ -223,7 +223,7 @@ fn row(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoElem
         .py(px(5.0))
         .rounded(px(theme::RADIUS_ITEM))
         .on_press(move || on_open())
-        .child(widgets::avatar(&name, 28.0, peer.online, dark, peer.platform.kind()))
+        .child(widgets::avatar(&name, 28.0, peer.online, dark, Some(peer.platform.kind())))
         .child(
             text(ellipsize(&name))
                 .flex_1()
