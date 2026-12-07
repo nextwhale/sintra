@@ -55,8 +55,6 @@ pub enum Icon {
     Clock,
     /// 列表视图（自绘）
     List,
-    /// 设置（滑杆，自绘）
-    Sliders,
     /// 发送成功（彩色圆底 + 白色勾，双色不走字体）
     Sent,
     /// 发送失败/被拒（彩色圆底 + 白色叉，双色不走字体）
@@ -85,7 +83,6 @@ impl Icon {
             // 双色徽标必须自绘；设备徽标太小，字体字形在这个尺寸会糊
             Icon::Qr
             | Icon::List
-            | Icon::Sliders
             | Icon::Sent
             | Icon::Failed
             | Icon::Pc
@@ -295,22 +292,28 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
             }
         }
         Icon::Settings => {
+            // 八齿齿盘 + 中心孔，用 EvenOdd 一次挖空
             let mut builder = PathBuilder::new();
-            builder.push_circle(12.0, 12.0, 4.5);
-            if let Some(path) = builder.finish() {
-                pixmap.stroke_path(&path, &paint, &stroke, t, None);
-            }
-            for i in 0..8 {
-                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
-                let (dx, dy) = (angle.cos(), angle.sin());
-                if let Some(path) = line(
-                    12.0 + dx * 7.5,
-                    12.0 + dy * 7.5,
-                    12.0 + dx * 10.5,
-                    12.0 + dy * 10.5,
-                ) {
-                    pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            const TEETH: usize = 8;
+
+            for i in 0..TEETH * 2 {
+                let angle = -std::f32::consts::FRAC_PI_2
+                    + i as f32 * std::f32::consts::PI / TEETH as f32;
+                let radius = if i % 2 == 0 { 10.5 } else { 8.2 };
+                let x = 12.0 + radius * angle.cos();
+                let y = 12.0 + radius * angle.sin();
+
+                if i == 0 {
+                    builder.move_to(x, y);
+                } else {
+                    builder.line_to(x, y);
                 }
+            }
+            builder.close();
+            builder.push_circle(12.0, 12.0, 3.4);
+
+            if let Some(path) = builder.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::EvenOdd, t, None);
             }
         }
         Icon::Clock => {
@@ -330,19 +333,6 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
             for y in [6.5, 12.0, 17.5] {
                 if let Some(path) = line(7.0, y, 17.0, y) {
                     pixmap.stroke_path(&path, &paint, &stroke, t, None);
-                }
-            }
-        }
-        Icon::Sliders => {
-            for (y, knob_x) in [(6.5, 9.0), (12.0, 15.0), (17.5, 7.0)] {
-                if let Some(path) = line(4.0, y, 20.0, y) {
-                    pixmap.stroke_path(&path, &paint, &stroke, t, None);
-                }
-
-                let mut knob = PathBuilder::new();
-                knob.push_circle(knob_x, y, 2.4);
-                if let Some(path) = knob.finish() {
-                    pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
                 }
             }
         }
@@ -523,7 +513,7 @@ fn unpremultiply(value: u8, alpha: u8) -> u8 {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 15] = [
+    const ALL: [Icon; 14] = [
         Icon::Send,
         Icon::File,
         Icon::Star,
@@ -532,7 +522,6 @@ mod tests {
         Icon::Qr,
         Icon::Settings,
         Icon::Clock,
-        Icon::Sliders,
         Icon::Sent,
         Icon::Failed,
         Icon::Pc,
@@ -571,6 +560,20 @@ mod tests {
                 "{icon:?} 只画出了 {covered} 个像素，太小"
             );
         }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn settings_icon_is_a_filled_gear_with_hollow_center() {
+        let side = 32;
+        let pixels = raster(Icon::Settings, side, white());
+        let alpha = |x: u32, y: u32| pixels[((y * side + x) * 4 + 3) as usize];
+        let covered = pixels.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
+        assert!(
+            covered > (side * side) as usize / 3,
+            "齿轮应是实心齿盘，当前只有 {covered} 像素"
+        );
+        assert_eq!(alpha(16, 16), 0, "齿轮中心应镂空");
     }
 
     #[test]

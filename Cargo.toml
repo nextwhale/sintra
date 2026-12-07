@@ -27,3 +27,6 @@ strip = true
 # 需要符号时用 `RUSTFLAGS="-C debuginfo=2" cargo build` 临时打开。
 [profile.dev]
 debug = false
+# 本机 cargo 会给 dev 隐式加 -C strip=debuginfo，而工具链里的 rust-objcopy
+# 缺 libLLVM.dylib，每次构建都报一次假警告；dev 本就不产 DWARF，直接关掉。
+strip = false

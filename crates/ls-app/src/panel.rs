@@ -249,7 +249,7 @@ fn header(s: Rc<State>) -> impl IntoElement {
                         .rounded(px(7.0))
                         .window_drag(false)
                         .on_press(move || setup.page.set(Page::Setup))
-                        .child(icons::icon(Icon::Sliders, 18.0, theme::muted())),
+                        .child(icons::icon(Icon::Settings, 18.0, theme::muted())),
                 ),
         )
         .child(
