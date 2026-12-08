@@ -20,7 +20,7 @@ pub const RING: f32 = 340.0;
 /// 环形里头像的直径（逻辑像素）
 pub const AVATAR: f32 = 44.0;
 /// 头像圆心到环形中心的距离（逻辑像素）
-pub const ORBIT: f32 = 96.0;
+pub const ORBIT: f32 = 80.0;
 /// alpha 低于这个值的地方，鼠标点击要穿透到桌面
 const PASS_THROUGH_ALPHA: u8 = 96;
 /// 按下与抬起位移不超过这个值算点击（逻辑像素）
@@ -103,6 +103,18 @@ pub fn render(scene: &Scene, scale: f32) -> Pixmap {
 
     if scene.badge {
         super::pet::badge(&mut pixmap, base);
+    }
+
+    // 展开态（环形/气泡）：把透明像素垫到 alpha=1。
+    // 分层窗口的命中测试会跳过 alpha=0 的像素——OLE 拖文件时鼠标经过
+    // 宠物与头像之间的透明间隙就找不到本窗口，DragLeave 立刻把环收走；
+    // alpha=1 不可见（1/255 不透明度）但可命中，拖动全程保持在窗口内。
+    if expanded {
+        for px in pixmap.data_mut().chunks_exact_mut(4) {
+            if px[3] == 0 {
+                px[3] = 1;
+            }
+        }
     }
 
     pixmap
@@ -554,7 +566,11 @@ mod tests {
 
         let pixmap = render(&scene, 1.0);
         assert_eq!(pixmap.width(), RING as u32);
-        assert_eq!(pixmap.pixel(0, 0).unwrap().alpha(), 0, "环形四角必须透明");
+        // 展开态会把 alpha=0 垫成 1 以便命中（肉眼不可见）
+        assert!(
+            pixmap.pixel(0, 0).unwrap().alpha() <= 1,
+            "环形四角必须透明"
+        );
         assert!(
             pixmap.pixel(170, 170).unwrap().alpha() > 200,
             "环形中心应当是宠物本体"
@@ -577,8 +593,15 @@ mod tests {
             pixmap.pixel(170, 30).unwrap().alpha() > 200,
             "卡片中心应当不透明"
         );
-        assert_eq!(pixmap.pixel(0, 0).unwrap().alpha(), 0, "画布四角必须透明");
-        assert_eq!(pixmap.pixel(60, 30).unwrap().alpha(), 0, "卡片左侧外应透明");
+        // 展开态会把 alpha=0 垫成 1 以便命中（肉眼不可见）
+        assert!(
+            pixmap.pixel(0, 0).unwrap().alpha() <= 1,
+            "画布四角必须透明"
+        );
+        assert!(
+            pixmap.pixel(60, 30).unwrap().alpha() <= 1,
+            "卡片左侧外应透明"
+        );
     }
 
     #[test]

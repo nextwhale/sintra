@@ -67,6 +67,8 @@ pub enum Icon {
     Pad,
     /// 发送文件（托盘 + 向上箭头，自绘）
     SendFile,
+    /// 手动重试补发（带缺口的旋转圆环 + 箭头，自绘）
+    Retry,
 }
 
 impl Icon {
@@ -88,7 +90,8 @@ impl Icon {
             | Icon::Pc
             | Icon::Phone
             | Icon::Pad
-            | Icon::SendFile => None,
+            | Icon::SendFile
+            | Icon::Retry => None,
         }
     }
 }
@@ -393,6 +396,49 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
                 pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
             }
         }
+        // 重试：缺口圆环 + 切向箭头，「转一圈再发」
+        Icon::Retry => {
+            let (cx, cy, r) = (12.0f32, 12.0f32, 8.5f32);
+            let start = 0.7f32;
+            let end = std::f32::consts::TAU - 0.45;
+            let mut builder = PathBuilder::new();
+
+            for i in 0..=40 {
+                let a = start + (end - start) * i as f32 / 40.0;
+                let x = cx + r * a.cos();
+                let y = cy + r * a.sin();
+
+                if i == 0 {
+                    builder.move_to(x, y);
+                } else {
+                    builder.line_to(x, y);
+                }
+            }
+
+            let ring_stroke = Stroke {
+                width: 2.2,
+                line_cap: tiny_skia::LineCap::Round,
+                ..Stroke::default()
+            };
+
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &ring_stroke, t, None);
+            }
+
+            // 箭头在圆环起点，指向角度增大的切线方向
+            let px = cx + r * start.cos();
+            let py = cy + r * start.sin();
+            let (tx, ty) = (-start.sin(), start.cos());
+            let mut head = PathBuilder::new();
+            head.move_to(px + tx * 3.6, py + ty * 3.6);
+            head.line_to(px + ty * 2.3 - tx * 1.2, py - tx * 2.3 - ty * 1.2);
+            head.line_to(px - ty * 2.3 - tx * 1.2, py + tx * 2.3 - ty * 1.2);
+            head.close();
+
+            if let Some(path) = head.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+            }
+        }
         // 徽标：color 当圆底色，符号固定白色
         Icon::Sent | Icon::Failed => {
             if let Some(path) = circle(12.0, 12.0, 11.0) {
@@ -513,7 +559,7 @@ fn unpremultiply(value: u8, alpha: u8) -> u8 {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 14] = [
+    const ALL: [Icon; 15] = [
         Icon::Send,
         Icon::File,
         Icon::Star,
@@ -528,6 +574,7 @@ mod tests {
         Icon::Phone,
         Icon::Pad,
         Icon::SendFile,
+        Icon::Retry,
     ];
 
     fn white() -> Rgba {

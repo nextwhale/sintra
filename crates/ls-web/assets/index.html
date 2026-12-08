@@ -53,11 +53,81 @@
     background: transparent;
     color: var(--text);
     border-radius: 12px;
-    padding: 10px 12px;
+    padding: 10px;
     font: inherit;
     flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
   #status { font-size: 12px; color: var(--muted); margin-top: 8px; text-align: center; }
+
+  /* 分段标签：对齐桌面端 消息/联系人 两个 tab */
+  .tabs {
+    display: flex;
+    gap: 4px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 4px;
+    margin-bottom: 14px;
+  }
+  .tab {
+    flex: 1;
+    position: relative;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 9px;
+    padding: 8px 0;
+    font: 600 14px/1.2 inherit;
+  }
+  .tab.on { background: #232936; color: var(--text); }
+  .tab .tab-dot {
+    position: absolute;
+    top: 4px;
+    right: calc(50% - 26px);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ef4444;
+    display: none;
+  }
+  .tab .tab-dot.on { display: block; }
+  .tab-pane { display: none; }
+  .tab-pane.on { display: block; }
+
+  /* 消息 tab：会话列表行（头像 + 名字 + 最近一条 + 时间） */
+  .conv {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px;
+    margin-bottom: 10px;
+    cursor: pointer;
+  }
+  .conv:active { transform: scale(.98); }
+  .conv .avatar-wrap { width: 46px; height: 46px; margin: 0; flex-shrink: 0; }
+  .conv .avatar { width: 46px; height: 46px; font-size: 18px; border-width: 1.5px; }
+  .conv .badge { left: 26px; top: 26px; width: 20px; height: 20px; }
+  .conv .badge svg { width: 16px; height: 16px; }
+  .conv .dot { right: -1px; bottom: -1px; width: 10px; height: 10px; border-width: 1.5px; }
+  .conv .unread { min-width: 17px; height: 17px; font: 600 10px/17px; border-radius: 9px; }
+  .conv .c-body { flex: 1; min-width: 0; }
+  .conv .c-name { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv .c-prev {
+    font-size: 13px;
+    color: var(--muted);
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conv.off .c-name { color: var(--muted); }
+  .conv .c-time { font-size: 11px; color: var(--muted); flex-shrink: 0; align-self: flex-start; margin-top: 2px; }
   .section-label { font-size: 13px; color: var(--muted); margin: 4px 2px 10px; }
   #grid {
     display: grid;
@@ -192,6 +262,13 @@
     border: 1px solid var(--line);
   }
   .row.out .bub { background: var(--out); border-color: #35683e; }
+  .m-st { margin-left: 7px; font-size: 12px; vertical-align: 1px; }
+  .m-st.sent { color: #2fb56b; }
+  .m-st.sending { color: #9aa0a6; }
+  .m-st.fail { color: #e5484d; cursor: pointer; font-weight: 700; }
+  .spin { display: inline-block; animation: mspin 1.2s linear infinite; }
+  @keyframes mspin { to { transform: rotate(360deg); } }
+  .f-ic { margin-right: 5px; }
   .chat-bar {
     display: flex;
     align-items: flex-end;
@@ -267,12 +344,22 @@
     <div class="me-row">
       <div class="avatar-wrap"><div class="avatar me" id="me-ava">我</div></div>
       <input id="name" maxlength="24" placeholder="昵称">
-      <button id="reroll" class="mini-btn">换一个</button>
+      <button id="reroll" class="mini-btn" aria-label="换一个昵称" title="换一个昵称">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/><circle cx="8.6" cy="8.6" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="15.4" cy="15.4" r="1.5" fill="currentColor" stroke="none"/></svg>
+      </button>
     </div>
     <div id="status">正在接入电脑…</div>
   </div>
-  <div class="section-label">内网联系人 · 点开即可聊天</div>
-  <div id="grid"><div class="empty-tip">正在搜索同一 Wi-Fi 下的设备…</div></div>
+
+  <!-- 对齐桌面端：消息 / 联系人 两个窗体 -->
+  <div class="tabs">
+    <button id="tab-msgs" class="tab on">消息<span class="tab-dot" id="msgs-dot"></span></button>
+    <button id="tab-people" class="tab">联系人</button>
+  </div>
+  <div id="pane-msgs" class="tab-pane on"></div>
+  <div id="pane-people" class="tab-pane">
+    <div id="grid"><div class="empty-tip">正在搜索同一 Wi-Fi 下的设备…</div></div>
+  </div>
 </div>
 
 <!-- 会话视图 -->
@@ -306,6 +393,96 @@
     toastEl.className = 'show' + (bad ? ' bad' : '');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { toastEl.className = ''; }, 2200);
+  }
+
+  /* ---------- 语言：宿主注入的 Accept-Language 优先，其次浏览器语言（zh* 中文，其余英文） ---------- */
+
+  const LANG = String(window.__LS_LANG || (navigator.languages && navigator.languages[0]) ||
+    navigator.language || 'zh').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+
+  const T = {
+    zh: {
+      title: '轻传',
+      nickname: '昵称',
+      reroll: '换一个昵称',
+      connecting: '正在接入电脑…',
+      connectFail: '连接电脑失败，请确认在同一 Wi-Fi',
+      connected: '已接入 · {dev} · {id}',
+      phone: '手机',
+      pad: '平板',
+      tabMsgs: '消息',
+      tabPeople: '联系人',
+      searching: '正在搜索同一 Wi-Fi 下的设备…',
+      noPeers: '还没有发现其他设备<br>别的设备打开过页面后就会出现在这里',
+      noChats: '还没有聊天<br>去「联系人」页点一个设备开始',
+      chatTitle: '聊天',
+      offline: '离线',
+      webDev: '网页设备',
+      toHost: '发文件传到此电脑',
+      inputPh: '发消息…',
+      send: '发送',
+      pickFile: '发文件（传到这台电脑）',
+      gotMsgs: '收到 {n} 条新消息',
+      me: '我: ',
+      sendFail: '发送失败：',
+      notOnline: '对方不在线或发不出去',
+      noConfirm: '电脑没有确认',
+      rejected: '对方已拒绝',
+      timeout: '等待接收超时',
+      waiting: '等待电脑接收…',
+      fileDone: '「{n}」已传到电脑',
+      fileFail: '「{n}」失败：',
+      emptyMsgs: '还没有消息，发一条试试',
+      retry: '重试',
+      retryTip: '未送达，点击重试补发',
+      sending: '发送中'
+    },
+    en: {
+      title: 'LightSend',
+      nickname: 'Nickname',
+      reroll: 'New nickname',
+      connecting: 'Connecting to PC…',
+      connectFail: 'Cannot reach the PC. Check you are on the same Wi-Fi',
+      connected: 'Connected · {dev} · {id}',
+      phone: 'Phone',
+      pad: 'Tablet',
+      tabMsgs: 'Chats',
+      tabPeople: 'Contacts',
+      searching: 'Searching devices on this Wi-Fi…',
+      noPeers: 'No devices found yet<br>They appear here once they open a page',
+      noChats: 'No chats yet<br>Pick a device in "Contacts" to start',
+      chatTitle: 'Chat',
+      offline: 'Offline',
+      webDev: 'Web device',
+      toHost: 'Files go to this PC',
+      inputPh: 'Message…',
+      send: 'Send',
+      pickFile: 'Send file (to this PC)',
+      gotMsgs: '{n} new message(s)',
+      me: 'Me: ',
+      sendFail: 'Send failed: ',
+      notOnline: 'Peer is offline or unreachable',
+      noConfirm: 'PC did not confirm',
+      rejected: 'Rejected by peer',
+      timeout: 'Timed out waiting for accept',
+      waiting: 'Waiting for PC to accept…',
+      fileDone: '"{n}" delivered to PC',
+      fileFail: '"{n}" failed: ',
+      emptyMsgs: 'No messages yet — send one',
+      retry: 'Retry',
+      retryTip: 'Not delivered — tap to retry',
+      sending: 'Sending'
+    }
+  };
+
+  function t(key, vars) {
+    let s = T[LANG][key] || T.zh[key] || key;
+
+    if (vars) {
+      for (const k in vars) s = s.replace('{' + k + '}', vars[k]);
+    }
+
+    return s;
   }
 
   /* ---------- 浏览器指纹：canvas + 屏幕 + 环境信息 → 稳定唯一 id ---------- */
@@ -374,16 +551,21 @@
 
   const uid = fingerprint();
 
-  /* ---------- 随机昵称 ---------- */
+  /* ---------- 随机昵称（跟随语言） ---------- */
 
-  const ADJ = ['活泼', '安静', '机智', '勇敢', '温柔', '快乐', '神秘', '闪亮', '慵懒', '元气'];
-  const ANIMAL = ['小鹿', '海豚', '狐狸', '猫头鹰', '熊猫', '企鹅', '柯基', '锦鲤', '水獭', '柴犬'];
+  const ADJ = LANG === 'zh'
+    ? ['活泼', '安静', '机智', '勇敢', '温柔', '快乐', '神秘', '闪亮', '慵懒', '元气']
+    : ['Lively', 'Quiet', 'Clever', 'Brave', 'Gentle', 'Happy', 'Mystic', 'Shiny', 'Lazy', 'Sunny'];
+  const ANIMAL = LANG === 'zh'
+    ? ['小鹿', '海豚', '狐狸', '猫头鹰', '熊猫', '企鹅', '柯基', '锦鲤', '水獭', '柴犬']
+    : ['Deer', 'Dolphin', 'Fox', 'Owl', 'Panda', 'Penguin', 'Corgi', 'Koi', 'Otter', 'Shiba'];
 
   function randomName() {
     const a = ADJ[Math.floor(Math.random() * ADJ.length)];
     const n = ANIMAL[Math.floor(Math.random() * ANIMAL.length)];
+    const num = 10 + Math.floor(Math.random() * 90);
 
-    return a + n + (10 + Math.floor(Math.random() * 90));
+    return LANG === 'zh' ? a + n + num : a + n + num;
   }
 
   const nameInput = document.getElementById('name');
@@ -458,11 +640,13 @@
       await post('/api/hello?id=' + encodeURIComponent(uid) +
         '&name=' + encodeURIComponent(currentName()) +
         '&device=' + device, '', 'application/json');
-      document.getElementById('status').textContent =
-        '已接入 · ' + (device === 'pad' ? '平板' : '手机') + ' · ' + uid.slice(4, 12);
     } catch (e) {
-      document.getElementById('status').textContent = '连接电脑失败，请确认在同一 Wi-Fi';
+      document.getElementById('status').textContent = t('connectFail');
+      return;
     }
+
+    document.getElementById('status').textContent =
+      t('connected', { dev: device === 'pad' ? t('pad') : t('phone'), id: uid.slice(4, 12) });
   }
 
   function post(path, body, type) {
@@ -516,7 +700,7 @@
 
     if (id !== activeId) {
       sessions[id].unread = (sessions[id].unread || 0) + (line.out ? 0 : 1);
-      renderGrid();
+      renderAll();
     }
 
     persist();
@@ -535,7 +719,7 @@
 
       if (reply.ok) {
         peers = reply.peers.filter(p => p.id !== uid);
-        renderGrid();
+        renderAll();
       }
     } catch (e) {
       // 电脑没开机：保留上次列表
@@ -544,7 +728,7 @@
 
   function renderGrid() {
     if (!peers.length) {
-      gridEl.innerHTML = '<div class="empty-tip">还没有发现其他设备<br>别的设备打开过页面后就会出现在这里</div>';
+      gridEl.innerHTML = '<div class="empty-tip">' + t('noPeers') + '</div>';
       return;
     }
 
@@ -580,6 +764,79 @@
   loadPeers();
   setInterval(loadPeers, 5000);
 
+  /* ---------- 消息 tab：会话列表（同桌面端消息页） ---------- */
+
+  const convsEl = document.getElementById('pane-msgs');
+  const msgsDot = document.getElementById('msgs-dot');
+
+  function renderConvs() {
+    const ids = Object.keys(sessions).filter(id => sessions[id].lines && sessions[id].lines.length);
+
+    ids.sort((a, b) => {
+      const la = sessions[a].lines[sessions[a].lines.length - 1].at;
+      const lb = sessions[b].lines[sessions[b].lines.length - 1].at;
+
+      return lb - la;
+    });
+
+    const totalUnread = ids.reduce((n, id) => n + (sessions[id].unread || 0), 0);
+    msgsDot.className = 'tab-dot' + (totalUnread ? ' on' : '');
+
+    if (!ids.length) {
+      convsEl.innerHTML = '<div class="empty-tip">' + t('noChats') + '</div>';
+      return;
+    }
+
+    convsEl.innerHTML = '';
+
+    for (const id of ids) {
+      const s = sessions[id];
+      const p = peers.find(x => x.id === id);
+      const online = p ? p.online : false;
+      const last = s.lines[s.lines.length - 1];
+      const cell = document.createElement('div');
+
+      cell.className = 'conv' + (p && !online ? ' off' : '');
+      cell.innerHTML =
+        '<div class="avatar-wrap">' +
+          '<div class="avatar" style="' + avatarStyle(s.name) + '">' + initial(s.name) + '</div>' +
+          '<div class="badge">' + ICONS[kindOf(s.platform || (p ? p.platform : ''))] +
+            (online ? '<div class="dot"></div>' : '') +
+          '</div>' +
+          (s.unread ? '<div class="unread">' + (s.unread > 99 ? '99+' : s.unread) + '</div>' : '') +
+        '</div>' +
+        '<div class="c-body"><div class="c-name"></div><div class="c-prev"></div></div>' +
+        '<div class="c-time">' + fmtTime(last.at) + '</div>';
+      cell.querySelector('.c-name').textContent = s.name || id.slice(0, 8);
+      cell.querySelector('.c-prev').textContent =
+        (last.kind === 'file' ? '📎 ' : '') + (last.out ? t('me') : '') + last.text;
+      cell.onclick = () => openChat(id);
+      convsEl.appendChild(cell);
+    }
+  }
+
+  /* ---------- 分段标签切换 ---------- */
+
+  const tabMsgs = document.getElementById('tab-msgs');
+  const tabPeople = document.getElementById('tab-people');
+  const paneMsgs = document.getElementById('pane-msgs');
+  const panePeople = document.getElementById('pane-people');
+
+  function switchTab(msgs) {
+    tabMsgs.className = 'tab' + (msgs ? ' on' : '');
+    tabPeople.className = 'tab' + (msgs ? '' : ' on');
+    paneMsgs.className = 'tab-pane' + (msgs ? ' on' : '');
+    panePeople.className = 'tab-pane' + (msgs ? '' : ' on');
+  }
+
+  tabMsgs.onclick = () => switchTab(true);
+  tabPeople.onclick = () => switchTab(false);
+
+  function renderAll() {
+    renderGrid();
+    renderConvs();
+  }
+
   /* ---------- 会话视图 ---------- */
 
   const chatEl = document.getElementById('view-chat');
@@ -588,6 +845,8 @@
   const inputEl = document.getElementById('input');
   let activeId = null;
 
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
   function fmtTime(at) {
     const d = new Date(at);
     const now = new Date();
@@ -595,7 +854,9 @@
 
     if (d.toDateString() === now.toDateString()) return hm;
 
-    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+    return LANG === 'zh'
+      ? (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm
+      : MONTHS[d.getMonth()] + ' ' + d.getDate() + ' ' + hm;
   }
 
   function renderMsgs(scroll) {
@@ -603,7 +864,7 @@
     msgsEl.innerHTML = '';
 
     if (!s || !s.lines.length) {
-      msgsEl.innerHTML = '<div class="empty-tip">还没有消息，发一条试试</div>';
+      msgsEl.innerHTML = '<div class="empty-tip">' + t('emptyMsgs') + '</div>';
       return;
     }
 
@@ -625,11 +886,52 @@
         '<div class="r-ava" style="' + (line.out ? avatarStyle(currentName()) : avatarStyle(s.name)) + '">' +
           initial(who) + '</div>' +
         '<div class="bub"></div>';
-      row.querySelector('.bub').textContent = line.text;
+      const bub = row.querySelector('.bub');
+
+      if (line.kind === 'file') {
+        // 文件消息：附件图标 + 文件名 + 状态
+        bub.innerHTML = '<span class="f-ic">📎</span><span class="f-nm"></span><span class="m-st"></span>';
+        bub.querySelector('.f-nm').textContent = line.name || line.text;
+        fillState(bub.querySelector('.m-st'), line);
+      } else {
+        bub.textContent = line.text;
+
+        if (line.out) {
+          const st = document.createElement('span');
+          st.className = 'm-st';
+          fillState(st, line);
+          bub.appendChild(st);
+        }
+      }
+
       msgsEl.appendChild(row);
     }
 
     if (scroll) msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+
+  // 出站行的状态标记：发送中转圈、已送达绿勾、失败红色旋转按钮（点击补发）
+  function fillState(el, line) {
+    const st = line.st || 'sent';
+
+    if (st === 'sent') {
+      el.className = 'm-st sent';
+      el.textContent = '✓';
+
+      return;
+    }
+
+    if (st === 'sending') {
+      el.className = 'm-st sending spin';
+      el.textContent = '↻';
+
+      return;
+    }
+
+    el.className = 'm-st fail';
+    el.title = t('retryTip');
+    el.textContent = '↻';
+    el.onclick = () => retrySend(activeId, line.mid);
   }
 
   function openChat(id) {
@@ -642,26 +944,43 @@
 
     document.getElementById('chat-title').textContent = s.name || id.slice(0, 8);
     document.getElementById('chat-sub').textContent =
-      (p && !p.online ? '离线' : (s.platform.indexOf('web-') === 0 ? '网页设备' : '发文件传到此电脑'));
+      (p && !p.online ? t('offline') : ((s.platform || '').indexOf('web-') === 0 ? t('webDev') : t('toHost')));
 
     peopleEl.classList.remove('on');
     chatEl.classList.add('on');
     renderMsgs(true);
-    renderGrid();
+    renderAll();
   }
 
   function closeChat() {
     activeId = null;
     chatEl.classList.remove('on');
     peopleEl.classList.add('on');
-    renderGrid();
+    renderAll();
   }
 
   document.getElementById('back').onclick = closeChat;
 
-  /* ---------- 收消息：/api/poll 按发送者名字归入会话 ---------- */
+  /* ---------- 收消息：/api/poll 按发送者名字归入会话，按消息 id 去重 ---------- */
 
   let since = Number(localStorage.getItem('ls_since_' + uid) || 0);
+  let seenIds = [];
+
+  try { seenIds = JSON.parse(localStorage.getItem('ls_seen_' + uid) || '[]') || []; } catch (e) { seenIds = []; }
+
+  // 返回 true 表示这条已经收过，要丢弃
+  function markSeen(id) {
+    if (!id) return false;
+
+    if (seenIds.indexOf(id) >= 0) return true;
+
+    seenIds.push(id);
+
+    if (seenIds.length > 300) seenIds.splice(0, seenIds.length - 300);
+    localStorage.setItem('ls_seen_' + uid, JSON.stringify(seenIds));
+
+    return false;
+  }
 
   async function poll() {
     try {
@@ -672,16 +991,21 @@
         since = reply.next;
         localStorage.setItem('ls_since_' + uid, String(since));
 
+        let fresh = 0;
+
         for (const m of reply.msgs) {
+          if (markSeen(m.id)) continue;
+
           // 按名字找联系人；找不到就用名字当会话键
           const hit = peers.find(p => p.name === m.from);
           const key = hit ? hit.id : 'n:' + m.from;
 
           if (hit) session(key, hit.name, hit.platform);
-          addLine(key, { out: false, text: m.text, at: Date.now() });
+          addLine(key, { out: false, kind: 'text', text: m.text, st: 'sent', at: Date.now() });
+          fresh += 1;
         }
 
-        if (activeId === null) toast('收到 ' + reply.msgs.length + ' 条新消息');
+        if (activeId === null && fresh) toast(t('gotMsgs', { n: fresh }));
       } else if (reply.ok) {
         since = reply.next;
       }
@@ -693,9 +1017,37 @@
   poll();
   setInterval(poll, 3000);
 
-  /* ---------- 发消息：走宿主 /api/relay 代转 ---------- */
+  /* ---------- 发消息：走宿主 /api/relay 代转；带 mid 供对方去重 ---------- */
 
   const sendBtn = document.getElementById('send');
+
+  let midSeq = 0;
+
+  function genMid() {
+    midSeq += 1;
+
+    return uid.slice(0, 8) + '-' + Date.now().toString(36) + '-' + midSeq.toString(36);
+  }
+
+  async function relayText(to, text, mid) {
+    const reply = await post('/api/relay?to=' + encodeURIComponent(to) +
+      '&from=' + encodeURIComponent(currentName()) +
+      '&id=' + encodeURIComponent(uid) +
+      '&mid=' + encodeURIComponent(mid), text, 'text/plain; charset=utf-8').then(r => r.json());
+
+    if (!reply.ok) throw new Error(t('notOnline'));
+  }
+
+  // 行状态回填：找到该 mid 的行改 st 并重绘
+  function setLineState(sessionId, mid, st) {
+    const s = sessions[sessionId];
+    if (!s) return;
+    const line = s.lines.find(l => l.mid === mid);
+    if (!line) return;
+    line.st = st;
+    persist();
+    if (sessionId === activeId) renderMsgs(false);
+  }
 
   async function sendText() {
     const text = inputEl.value.trim();
@@ -703,20 +1055,45 @@
     if (!text || !activeId) return;
 
     sendBtn.disabled = true;
+    const mid = genMid();
+
+    addLine(activeId, { out: true, kind: 'text', text, st: 'sending', mid, at: Date.now() });
+    inputEl.value = '';
+
     try {
-      const reply = await post('/api/relay?to=' + encodeURIComponent(activeId) +
-        '&from=' + encodeURIComponent(currentName()) +
-        '&id=' + encodeURIComponent(uid), text, 'text/plain; charset=utf-8').then(r => r.json());
-
-      if (!reply.ok) throw new Error('对方不在线或发不出去');
-
-      addLine(activeId, { out: true, text, at: Date.now() });
-      inputEl.value = '';
+      await relayText(activeId, text, mid);
+      setLineState(activeId, mid, 'sent');
     } catch (err) {
-      toast('发送失败：' + err.message, true);
+      setLineState(activeId, mid, 'fail');
+      toast(t('sendFail') + err.message, true);
     } finally {
       sendBtn.disabled = false;
       inputEl.focus();
+    }
+  }
+
+  // 失败行点重试：同 mid 重发一次
+  async function retrySend(sessionId, mid) {
+    const s = sessions[sessionId];
+    if (!s) return;
+    const line = s.lines.find(l => l.mid === mid);
+    if (!line || line.st === 'sending') return;
+
+    line.st = 'sending';
+    if (sessionId === activeId) renderMsgs(false);
+
+    try {
+      if (line.kind === 'file') {
+        const blob = fileBlobs.get(mid);
+        if (!blob) throw new Error(t('fileFail'));
+        await offerAndUpload(blob);
+      } else {
+        await relayText(sessionId, line.text, mid);
+      }
+
+      setLineState(sessionId, mid, 'sent');
+    } catch (err) {
+      setLineState(sessionId, mid, 'fail');
     }
   }
 
@@ -740,17 +1117,17 @@
     );
     const { id } = await response.json();
 
-    if (!id) throw new Error('电脑没有确认');
+    if (!id) throw new Error(t('noConfirm'));
 
     for (let i = 0; i < 150; i += 1) {
       await new Promise(resolve => setTimeout(resolve, 800));
       const reply = await fetch('/api/offer?id=' + encodeURIComponent(id)).then(r => r.json());
 
       if (reply.state === 'accepted') break;
-      if (reply.state !== 'pending') throw new Error('对方已拒绝');
-      if (i === 149) throw new Error('等待接收超时');
+      if (reply.state !== 'pending') throw new Error(t('rejected'));
+      if (i === 149) throw new Error(t('timeout'));
 
-      if (i === 0) toast('等待电脑接收…');
+      if (i === 0) toast(t('waiting'));
     }
 
     await post(
@@ -768,6 +1145,9 @@
     if (activeId) fileInput.click();
   };
 
+  // 内存里留一份 File 对象供失败重试；页面刷新后就没了，只能置失败
+  const fileBlobs = new Map();
+
   fileInput.onchange = async () => {
     const files = [...fileInput.files];
     const target = activeId;
@@ -775,17 +1155,52 @@
     if (!files.length || !target) return;
 
     for (const file of files) {
+      const mid = genMid();
+
+      fileBlobs.set(mid, file);
+      addLine(target, { out: true, kind: 'file', text: file.name, name: file.name, st: 'sending', mid, at: Date.now() });
+
       try {
         await offerAndUpload(file);
-        addLine(target, { out: true, text: '[文件] ' + file.name, at: Date.now() });
-        toast('「' + file.name + '」已传到电脑');
+        setLineState(target, mid, 'sent');
+        toast(t('fileDone', { n: file.name }));
       } catch (err) {
-        toast('「' + file.name + '」失败：' + err.message, true);
+        setLineState(target, mid, 'fail');
+        toast(t('fileFail', { n: file.name }) + err.message, true);
       }
     }
 
     fileInput.value = '';
   };
+
+  /* ---------- 静态文案本地化（页面初始 HTML 是中文，这里按语言覆盖） ---------- */
+
+  function localize() {
+    document.title = t('title');
+    document.getElementById('name').placeholder = t('nickname');
+
+    const rr = document.getElementById('reroll');
+    rr.title = t('reroll');
+    rr.setAttribute('aria-label', t('reroll'));
+
+    // tab 按钮里还挂着未读红点 span，只换首个文本节点
+    tabMsgs.childNodes[0].textContent = t('tabMsgs');
+    tabPeople.textContent = t('tabPeople');
+    document.getElementById('input').placeholder = t('inputPh');
+    document.getElementById('send').textContent = t('send');
+    document.getElementById('pick').setAttribute('aria-label', t('pickFile'));
+    document.getElementById('chat-title').textContent = t('chatTitle');
+
+    const statusEl = document.getElementById('status');
+
+    if (statusEl.textContent === '正在接入电脑…') statusEl.textContent = t('connecting');
+
+    const tip = gridEl.querySelector('.empty-tip');
+
+    if (tip) tip.innerHTML = t('searching');
+  }
+
+  localize();
 </script>
 </body>
 </html>

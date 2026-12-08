@@ -6,6 +6,7 @@ mod messages;
 use std::rc::Rc;
 
 use ls_core::i18n::{Lang, Tr, tr};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
@@ -490,6 +491,11 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
         )
 }
 
+/// 气泡最大宽度：面板内容约 254，气泡占 186（约 73%），加上头像也 < 90%
+const BUBBLE_MAX: f32 = 186.0;
+/// 会话文字的最大宽度（气泡左右各 10 的内边距）
+const TEXT_MAX: f32 = BUBBLE_MAX - 20.0;
+
 /// 会话记录
 fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
     let lines = s.lines.get();
@@ -537,36 +543,42 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
         let body = line.text.clone();
         let outgoing = line.outgoing;
         let status = line.status;
+        let file_name = line.file.as_ref().map(|(name, _)| name.clone());
+        let line_id = line.id;
 
-        // 气泡宽度随内容伸缩，最宽 168（面板 300 - 头像 - 边距）
-        let mut inner = view().flex_row().items_center().gap(px(6.0)).child(
-            text(body)
-                .max_w(px(168.0))
-                .text_size(px(theme::FS_SMALL + 1.0))
-                .text_color(move || theme::text_color(dark)),
-        );
-
-        if outgoing {
-            inner = match status {
-                LineStatus::Sending => inner.child(view().flex_shrink_0().child(icons::icon(
-                    Icon::Clock,
-                    12.0,
+        // 文件消息：附件图标 + 文件名（单行省略）；
+        // 文字消息：给定确定宽度，长消息才会折行而不是横向溢出
+        let inner: AnyElement = if let Some(name) = file_name {
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(view().flex_shrink_0().child(icons::icon(
+                    Icon::File,
+                    15.0,
                     theme::muted(),
-                ))),
-                LineStatus::Sent => inner.child(view().flex_shrink_0().child(icons::icon(
-                    Icon::Sent,
-                    13.0,
-                    theme::success(),
-                ))),
-                LineStatus::Failed => inner.child(view().flex_shrink_0().child(icons::icon(
-                    Icon::Failed,
-                    13.0,
-                    theme::danger(),
-                ))),
+                )))
+                .child(
+                    text(name)
+                        .max_w(px(120.0))
+                        .text_size(px(theme::FS_SMALL + 1.0))
+                        .text_color(move || theme::text_color(dark)),
+                )
+                .into_element()
+        } else {
+            let natural = estimate_width(&body);
+            // 短消息按估宽收窄，长消息恰好卡在 TEXT_MAX，避免气泡被 max_w 裁掉
+            let width = if natural > TEXT_MAX {
+                TEXT_MAX
+            } else {
+                (natural + 2.0).max(24.0)
             };
-        }
+
+            message_text(&body, dark).w(px(width)).into_element()
+        };
 
         let bubble = view()
+            .max_w(px(BUBBLE_MAX))
             .px(px(10.0))
             .py(px(7.0))
             .rounded(px(10.0))
@@ -587,6 +599,26 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
             })
             .child(inner);
 
+        // 发送状态放到气泡外侧，避免挤占气泡宽度
+        let status_el = if outgoing {
+            let retry_state = s.clone();
+
+            Some(match status {
+                LineStatus::Sending => view()
+                    .child(icons::icon(Icon::Clock, 12.0, theme::muted()))
+                    .into_element(),
+                LineStatus::Sent => view()
+                    .child(icons::icon(Icon::Sent, 13.0, theme::success()))
+                    .into_element(),
+                LineStatus::Failed => view()
+                    .on_press(move || retry_state.retry_line(line_id))
+                    .child(icons::icon(Icon::Retry, 14.0, theme::danger()))
+                    .into_element(),
+            })
+        } else {
+            None
+        };
+
         let avatar = if outgoing {
             widgets::avatar(&self_name, 30.0, true, dark, None)
         } else {
@@ -594,14 +626,18 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
         };
 
         column = column.child(if outgoing {
-            view()
+            let mut row = view()
                 .flex_row()
                 .items_start()
                 .justify_end()
                 .gap(px(8.0))
-                .w_full()
-                .child(bubble)
-                .child(avatar)
+                .w_full();
+
+            if let Some(status_el) = status_el {
+                row = row.child(status_el);
+            }
+
+            row.child(bubble).child(avatar)
         } else {
             view()
                 .flex_row()
@@ -613,7 +649,141 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
         });
     }
 
+    // 整列一起可选：跨消息拖选，右键菜单里保留系统的复制/全选
+    let select_state = s.clone();
+    let menu_state = s.clone();
+
+    column = column
+        .selectable(true)
+        .selection_menu(vec![
+            MenuItem::new("引用").on_select(move || menu_state.quote_selection()),
+        ])
+        .on_text_selection_change(move |event: &TextSelectionEvent| {
+            select_state.set_selection(event.text.clone());
+        });
+
     column.into_element()
+}
+
+/// 粗略估宽：英文按 7px、其它按 12.5px（字号 13）
+fn estimate_width(text: &str) -> f32 {
+    text.lines()
+        .map(|line| {
+            line.chars()
+                .map(|ch| if ch.is_ascii() { 7.0 } else { 12.5 })
+                .sum::<f32>()
+        })
+        .fold(0.0, f32::max)
+}
+
+/// 消息文字里的一段：普通文本或链接
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Segment<'a> {
+    Text(&'a str),
+    Link(&'a str),
+}
+
+/// 找出下一段 http(s) 链接的字节范围
+fn find_url(text: &str) -> Option<(usize, usize)> {
+    let start = match (text.find("https://"), text.find("http://")) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+
+    let mut end = start;
+
+    for (offset, ch) in text[start..].char_indices() {
+        if ch.is_whitespace() || "，。；：！？、）】》\"'<>".contains(ch) {
+            break;
+        }
+
+        end = start + offset + ch.len_utf8();
+    }
+
+    // 去掉句尾的英文标点
+    while end > start {
+        let ch = text[start..end].chars().next_back()?;
+
+        if ".,;:!?)]}'".contains(ch) {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    (end > start + 7).then_some((start, end))
+}
+
+fn segments(text: &str) -> Vec<Segment<'_>> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+
+    while let Some((start, end)) = find_url(rest) {
+        if start > 0 {
+            parts.push(Segment::Text(&rest[..start]));
+        }
+
+        parts.push(Segment::Link(&rest[start..end]));
+        rest = &rest[end..];
+    }
+
+    if !rest.is_empty() {
+        parts.push(Segment::Text(rest));
+    }
+
+    parts
+}
+
+/// 把消息文字做成一个可折行的富文本块，链接是独立可点的文字段
+fn message_text(body: &str, dark: bool) -> Text {
+    let color = theme::text_color(dark);
+    let size = px(theme::FS_SMALL + 1.0);
+    let parts = segments(body);
+
+    if parts.iter().all(|part| matches!(part, Segment::Text(_))) {
+        return text(body.to_owned())
+            .text_size(size)
+            .text_color(move || color);
+    }
+
+    let mut block = text("").text_size(size).text_color(move || color);
+
+    for part in parts {
+        block = match part {
+            Segment::Text(part) => block.child(
+                text(part.to_owned())
+                    .text_size(size)
+                    .text_color(move || color),
+            ),
+            Segment::Link(url) => {
+                let url = url.to_owned();
+
+                block.child(
+                    text(url.clone())
+                        .text_size(size)
+                        .text_color(|| theme::brand())
+                        .on_press(move |event: &PressEvent| {
+                            if link_modifier(event) {
+                                let _ = open_url(url.clone());
+                            }
+                        }),
+                )
+            }
+        };
+    }
+
+    block
+}
+
+/// Windows 用 Ctrl、macOS 用 Cmd
+fn link_modifier(event: &PressEvent) -> bool {
+    if cfg!(target_os = "macos") {
+        event.modifiers.cmd
+    } else {
+        event.modifiers.ctrl
+    }
 }
 
 pub(crate) fn ellipsize(name: &str) -> String {
@@ -675,6 +845,41 @@ mod tests {
         let cut = ellipsize("office-desktop-01");
 
         assert!(cut.chars().count() > 8, "{cut}");
+    }
+
+    #[test]
+    fn urls_are_split_into_clickable_segments() {
+        assert_eq!(
+            segments("看 https://example.com/a?b=1，再聊"),
+            vec![
+                Segment::Text("看 "),
+                Segment::Link("https://example.com/a?b=1"),
+                Segment::Text("，再聊"),
+            ]
+        );
+    }
+
+    #[test]
+    fn trailing_punctuation_stays_out_of_the_link() {
+        assert_eq!(
+            segments("见 https://example.com/x."),
+            vec![
+                Segment::Text("见 "),
+                Segment::Link("https://example.com/x"),
+                Segment::Text("."),
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_text_has_no_link_segments() {
+        assert_eq!(segments("没有链接"), vec![Segment::Text("没有链接")]);
+    }
+
+    #[test]
+    fn width_estimate_uses_the_longest_line() {
+        assert_eq!(estimate_width("abc\n中"), 21.0);
+        assert!(estimate_width(&"字".repeat(40)) > TEXT_MAX);
     }
 }
 

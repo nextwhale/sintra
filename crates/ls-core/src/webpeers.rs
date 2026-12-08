@@ -18,6 +18,8 @@ const MAX_BOX: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pushed {
     pub seq: u64,
+    /// 发送端给这条消息的编号，供接收端按 id 去重；可为空
+    pub id: String,
     pub from: String,
     pub text: String,
 }
@@ -27,6 +29,8 @@ struct Inner {
     peers: HashMap<String, (WebPeer, Instant)>,
     /// web id → (下一个序号, 待取消息)
     boxes: HashMap<String, (u64, Vec<Pushed>)>,
+    /// web id → 手机已经取走的最大序号，发送端拿它判断是否送达
+    acked: HashMap<String, u64>,
 }
 
 /// 克隆便宜：内部是 Arc
@@ -65,8 +69,8 @@ impl WebHub {
             .collect()
     }
 
-    /// 替某台网页设备暂存一条消息，返回分配的序号
-    pub fn push(&self, id: &str, from: String, text: String) -> u64 {
+    /// 替某台网页设备暂存一条消息，返回分配的序号；`mid` 是发送端的消息 id，可为空
+    pub fn push(&self, id: &str, mid: &str, from: String, text: String) -> u64 {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;
         };
@@ -74,7 +78,12 @@ impl WebHub {
         let entry = inner.boxes.entry(id.to_owned()).or_insert((1, Vec::new()));
         let seq = entry.0;
         entry.0 += 1;
-        entry.1.push(Pushed { seq, from, text });
+        entry.1.push(Pushed {
+            seq,
+            id: mid.to_owned(),
+            from,
+            text,
+        });
 
         if entry.1.len() > MAX_BOX {
             entry.1.remove(0);
@@ -83,19 +92,33 @@ impl WebHub {
         seq
     }
 
-    /// 手机轮询：取回 seq 大于 since 的消息，并带上最新序号
+    /// 手机轮询：取回 seq 大于 since 的消息，并带上最新序号；取走即视为送达
     pub fn poll(&self, id: &str, since: u64) -> (u64, Vec<Pushed>) {
-        let Ok(inner) = self.inner.lock() else {
+        let Ok(mut inner) = self.inner.lock() else {
             return (since, Vec::new());
         };
 
-        match inner.boxes.get(id) {
+        let out = match inner.boxes.get(id) {
             Some((next, msgs)) => (
                 *next - 1,
                 msgs.iter().filter(|msg| msg.seq > since).cloned().collect(),
             ),
             None => (since, Vec::new()),
-        }
+        };
+
+        let acked = inner.acked.entry(id.to_owned()).or_insert(0);
+        *acked = (*acked).max(out.0);
+
+        out
+    }
+
+    /// 某台网页设备已确认取走的最大序号
+    pub fn acked(&self, id: &str) -> u64 {
+        let Ok(inner) = self.inner.lock() else {
+            return 0;
+        };
+
+        inner.acked.get(id).copied().unwrap_or(0)
     }
 }
 
@@ -133,18 +156,32 @@ mod tests {
     #[test]
     fn push_then_poll_advances_seq() {
         let hub = WebHub::new();
-        hub.push("web-1", "客厅台式".into(), "你好".into());
-        hub.push("web-1", "书房笔记".into(), "收到".into());
+        hub.push("web-1", "m-1", "客厅台式".into(), "你好".into());
+        hub.push("web-1", "m-2", "书房笔记".into(), "收到".into());
 
         let (next, msgs) = hub.poll("web-1", 0);
 
         assert_eq!(msgs.len(), 2);
         assert_eq!(next, 2);
+        assert_eq!(msgs[0].id, "m-1");
+        assert_eq!(msgs[1].id, "m-2");
 
         // 取过的不再重复给
         let (next2, fresh) = hub.poll("web-1", next);
         assert!(fresh.is_empty());
         assert_eq!(next2, 2);
+    }
+
+    #[test]
+    fn poll_marks_acked() {
+        let hub = WebHub::new();
+        let seq = hub.push("web-1", "m-1", "客厅台式".into(), "你好".into());
+
+        assert_eq!(hub.acked("web-1"), 0);
+        hub.poll("web-1", 0);
+        assert!(hub.acked("web-1") >= seq, "取走后 acked 要跟上");
+        hub.poll("web-2", 0);
+        assert_eq!(hub.acked("web-2"), 0);
     }
 
     #[test]

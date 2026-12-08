@@ -113,8 +113,15 @@ fn home() -> PathBuf {
 }
 
 pub fn default_download_dir() -> PathBuf {
-    // 收件目录按英文名建：下载目录/LightSend
-    home().join("Downloads").join("LightSend")
+    // 收件目录两平台统一：下载目录/LightSend/received
+    home().join("Downloads").join("LightSend").join("received")
+}
+
+/// 旧版默认收件目录（迁移用）：英文根目录与中文「轻传」
+pub fn legacy_download_dirs() -> Vec<PathBuf> {
+    let downloads = home().join("Downloads");
+
+    vec![downloads.join("LightSend"), downloads.join("轻传")]
 }
 
 /// 进程内只生成一次：`Settings::default()` 被多处调用时保持同一个身份

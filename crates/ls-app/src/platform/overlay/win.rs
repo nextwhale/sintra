@@ -279,8 +279,9 @@ fn run_window() {
             (pos, side)
         };
 
+        // 诊断实验：去掉 TOOLWINDOW/NOACTIVATE，看 OLE 握手是否能到达
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TOPMOST,
             class.as_ptr(),
             title.as_ptr(),
             WS_POPUP,
@@ -299,7 +300,8 @@ fn run_window() {
         }
 
         // OLE 拖放：从资源管理器拖文件到宠物上直接发给联系人
-        OleInitialize(null());
+        let ole = OleInitialize(null());
+        log::info!("OleInitialize hr=0x{ole:08X}");
         let hr = RegisterDragDrop(hwnd, std::ptr::addr_of!(DROP_TARGET) as *mut c_void);
         log::info!("拖放注册结果 hr=0x{hr:08X}");
 
@@ -823,13 +825,13 @@ struct IDropTargetVtbl {
         this: *mut c_void,
         data_obj: *mut c_void,
         key_state: u32,
-        pt: *const POINTL,
+        pt: POINTL,
         effect: *mut u32,
     ) -> i32,
     drag_over: unsafe extern "system" fn(
         this: *mut c_void,
         key_state: u32,
-        pt: *const POINTL,
+        pt: POINTL,
         effect: *mut u32,
     ) -> i32,
     drag_leave: unsafe extern "system" fn(this: *mut c_void) -> i32,
@@ -837,13 +839,14 @@ struct IDropTargetVtbl {
         this: *mut c_void,
         data_obj: *mut c_void,
         key_state: u32,
-        pt: *const POINTL,
+        pt: POINTL,
         effect: *mut u32,
     ) -> i32,
 }
 
 /// 静态目标：进程内只有一份，引用计数不用真的释放。
 /// 虚表与原子计数都是跨线程安全的（回调只碰锁保护的全局状态）
+#[repr(C)]
 struct DropTarget {
     /// COM 布局首字段：调用方从对象指针直接取虚表，Rust 侧不读
     #[allow(dead_code)]
@@ -873,6 +876,10 @@ unsafe extern "system" fn dt_query_interface(
 ) -> i32 {
     // IUnknown(0x00000000) 与 IDropTarget(0x00000122) 都返回自身
     let ok = !riid.is_null() && matches!(unsafe { (*riid).data1 }, 0x0000_0000 | 0x0000_0122);
+    log::info!(
+        "DropTarget QueryInterface riid=0x{:08X} ok={ok}",
+        if riid.is_null() { 0 } else { unsafe { (*riid).data1 } }
+    );
 
     if ok {
         unsafe { *ppv = this };
@@ -898,16 +905,15 @@ unsafe extern "system" fn dt_release(_: *mut c_void) -> u32 {
 }
 
 /// 拖拽点落在环形第几个头像上（屏幕物理坐标 → 逻辑坐标）
-fn drop_hit(pt: *const POINTL) -> Option<usize> {
+fn drop_hit(pt: POINTL) -> Option<usize> {
     let state = shared();
     let ring = state.scene.ring.as_ref()?;
     let scale = if state.scale > 0.0 { state.scale } else { 1.0 };
-    let point = unsafe { *pt };
 
     paint::avatar_hit(
         ring.peers.len(),
-        (point.x - state.pos.0) as f32 / scale,
-        (point.y - state.pos.1) as f32 / scale,
+        (pt.x - state.pos.0) as f32 / scale,
+        (pt.y - state.pos.1) as f32 / scale,
     )
 }
 
@@ -915,7 +921,7 @@ unsafe extern "system" fn dt_drag_enter(
     _: *mut c_void,
     data_obj: *mut c_void,
     _key_state: u32,
-    pt: *const POINTL,
+    pt: POINTL,
     effect: *mut u32,
 ) -> i32 {
     let paths = unsafe { extract_paths(data_obj) };
@@ -940,7 +946,7 @@ unsafe extern "system" fn dt_drag_enter(
 unsafe extern "system" fn dt_drag_over(
     _: *mut c_void,
     _key_state: u32,
-    pt: *const POINTL,
+    pt: POINTL,
     effect: *mut u32,
 ) -> i32 {
     let hover = drop_hit(pt);
@@ -971,7 +977,7 @@ unsafe extern "system" fn dt_drop(
     _: *mut c_void,
     _data_obj: *mut c_void,
     _key_state: u32,
-    pt: *const POINTL,
+    pt: POINTL,
     effect: *mut u32,
 ) -> i32 {
     let index = drop_hit(pt);
@@ -996,13 +1002,16 @@ unsafe fn extract_paths(data_obj: *mut c_void) -> Vec<std::path::PathBuf> {
         return Vec::new();
     }
 
-    // IDataObject::GetData 在虚表第 4 槽（IUnknown 三槽之后）
-    let vtable = data_obj as *const *const usize;
+    // IDataObject::GetData 在虚表第 4 槽（IUnknown 三槽之后）：
+    // 先解引用对象指针拿到虚表地址，再取第 3 槽。
+    // 不能写成 `**vtable.add(3)`——那样 `.add(3)` 加在对象指针上，
+    // 会把对象内部字段当虚表解引用，OLE 一调 DragEnter 就 AV（0xc0000005）
+    let vtable = unsafe { *(data_obj as *const *const usize) };
     let get_data: unsafe extern "system" fn(
         this: *mut c_void,
         format: *const FORMATETC,
         medium: *mut STGMEDIUM,
-    ) -> i32 = unsafe { std::mem::transmute(**vtable.add(3)) };
+    ) -> i32 = unsafe { std::mem::transmute(*vtable.add(3)) };
 
     let etc = FORMATETC {
         cf_format: CF_HDROP,

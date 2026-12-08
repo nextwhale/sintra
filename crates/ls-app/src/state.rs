@@ -53,7 +53,31 @@ pub struct ChatLine {
     /// 出站行的编号：后台线程靠它把结果对回这一行
     pub id: u64,
     pub status: LineStatus,
+    /// 发给网页设备的消息 id（本机设备 id + 行号），接收端按它去重
+    pub mid: String,
+    /// Some 即文件消息：(文件名, 本地路径)，重试补发要用路径
+    pub file: Option<(String, std::path::PathBuf)>,
 }
+
+/// 等网页设备取走的出站消息：后台线程轮询宿主 `/api/acked` 判断送达
+#[derive(Debug, Clone)]
+struct PendingAck {
+    ip: String,
+    port: u16,
+    web_id: String,
+    seq: u64,
+    mid: String,
+    from: String,
+    text: String,
+    /// 已自动重试的次数
+    attempts: u8,
+    /// 本轮计时起点
+    since: std::time::Instant,
+}
+
+/// 送达确认轮询间隔与单轮超时
+const ACK_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -137,6 +161,8 @@ pub struct State {
     history: RefCell<HashMap<String, Vec<ChatLine>>>,
     /// 会话输入框的暂存文本：逐字输入不重绘，发送后才清空
     draft: RefCell<String>,
+    /// 会话里最近一次选中的文字：右键「引用」时取它
+    selection: RefCell<String>,
     /// 每次清空草稿 +1：输入框靠它的奇偶换嵌套结构强制重挂载
     /// （NSH 的 default_value 只在节点首挂载时生效，复用节点不会刷新文本）
     pub rebuild_key: Cell<u64>,
@@ -144,6 +170,8 @@ pub struct State {
     line_seq: Cell<u64>,
     /// 后台发送线程回填的结果：行 id → 状态，界面轮询消费
     send_results: Arc<std::sync::Mutex<HashMap<u64, LineStatus>>>,
+    /// 发往网页设备、还没确认送达的消息：行 id → 上下文
+    pending_acks: Arc<std::sync::Mutex<HashMap<u64, PendingAck>>>,
     /// 文件拖到宠物上：暂存路径，等松手时判定目标联系人
     drag_files: RefCell<Option<Vec<std::path::PathBuf>>>,
     /// 拖拽时环形展示的联系人（下标与头像一一对应，松手按它取目标）
@@ -155,15 +183,72 @@ impl State {
         let store = Store::new(Store::default_path());
         let mut settings = store.load();
 
-        // 收件目录统一用英文名：旧版本存的是「轻传」，这里迁一次并落盘
-        let migrated_dir = settings
+        // 收件目录标准化：~/Downloads/LightSend/received（两平台一致）。
+        // 旧版默认是 下载目录/轻传 或 下载目录/LightSend（无 received 子目录），
+        // 设置迁到新目录，旧目录里的散文件也搬过去；用户自定义过的目录不动
+        let std_dir = ls_core::settings::default_download_dir();
+        let legacy_dirs = ls_core::settings::legacy_download_dirs();
+        let named_legacy = settings
             .download_dir
             .file_name()
             .and_then(|name| name.to_str())
             == Some("轻传");
+        let mut migrated = false;
 
-        if migrated_dir {
-            settings.download_dir = ls_core::settings::default_download_dir();
+        if settings.download_dir != std_dir && (named_legacy || legacy_dirs.contains(&settings.download_dir)) {
+            migrated = true;
+            let _ = std::fs::create_dir_all(&std_dir);
+
+            // 迁移来源：配置指向的旧目录 + 两个已知旧默认目录（去重）
+            let mut sources = legacy_dirs.clone();
+
+            if named_legacy && !sources.contains(&settings.download_dir) {
+                sources.push(settings.download_dir.clone());
+            }
+
+            for source in &sources {
+                let Ok(entries) = std::fs::read_dir(source) else {
+                    continue;
+                };
+
+                for entry in entries.flatten() {
+                    let path = entry.path();
+
+                    if !path.is_file() {
+                        continue;
+                    }
+
+                    let Some(name) = path.file_name() else {
+                        continue;
+                    };
+
+                    // 同名不覆盖：名字后面追加序号
+                    let stem = path.file_stem().unwrap_or_default().to_os_string();
+                    let ext = path.extension().map(|value| value.to_os_string());
+                    let mut target = std_dir.join(name);
+                    let mut seq = 1;
+
+                    while target.exists() {
+                        let mut renamed = stem.clone();
+                        renamed.push(format!(" ({seq})"));
+
+                        if let Some(ext) = &ext {
+                            renamed.push(".");
+                            renamed.push(ext);
+                        }
+
+                        target = std_dir.join(renamed);
+                        seq += 1;
+                    }
+
+                    if std::fs::rename(&path, &target).is_ok() {
+                        log::info!("旧收件文件迁移：{} -> {}", path.display(), target.display());
+                    }
+                }
+            }
+
+            settings.download_dir = std_dir;
+            let _ = store.save(&settings);
         }
 
         let contacts = ContactStore::new(ContactStore::default_path());
@@ -205,6 +290,86 @@ impl State {
             log::info!("手机端入口：http://{ip}:{}/m", ls_core::transfer::PORT);
         }
 
+        let send_results: Arc<std::sync::Mutex<HashMap<u64, LineStatus>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let pending_acks: Arc<std::sync::Mutex<HashMap<u64, PendingAck>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+
+        // 送达确认：网页设备的消息靠手机轮询取走，这里替发送端盯着宿主的 acked 游标
+        {
+            let pending = Arc::clone(&pending_acks);
+            let results = Arc::clone(&send_results);
+
+            std::thread::Builder::new()
+                .name("ls-ack".into())
+                .spawn(move || loop {
+                    std::thread::sleep(ACK_POLL);
+
+                    let entries: Vec<(u64, PendingAck)> = match pending.lock() {
+                        Ok(map) => map.iter().map(|(k, v)| (*k, v.clone())).collect(),
+                        Err(_) => continue,
+                    };
+
+                    for (line_id, mut ack) in entries {
+                        if ls_core::transfer::query_acked(&ack.ip, ack.port, &ack.web_id, ack.seq)
+                        {
+                            if let Ok(mut map) = results.lock() {
+                                map.insert(line_id, LineStatus::Sent);
+                            }
+                            if let Ok(mut map) = pending.lock() {
+                                map.remove(&line_id);
+                            }
+                            continue;
+                        }
+
+                        if ack.since.elapsed() < ACK_TIMEOUT {
+                            continue;
+                        }
+
+                        if ack.attempts == 0 {
+                            // 超时未达：同 id 补发一次，手机侧按 id 去重不会重复上屏
+                            match ls_core::transfer::send_text_web(
+                                &ack.ip,
+                                ack.port,
+                                &ack.web_id,
+                                &ack.mid,
+                                &ack.from,
+                                &ack.text,
+                            ) {
+                                Ok(seq) => {
+                                    log::info!("{}/{} 未确认送达，补发一次", ack.web_id, ack.mid);
+                                    ack.seq = seq;
+                                    ack.attempts = 1;
+                                    ack.since = std::time::Instant::now();
+
+                                    if let Ok(mut map) = pending.lock() {
+                                        map.insert(line_id, ack);
+                                    }
+                                }
+                                Err(err) => {
+                                    log::warn!("补发失败：{err}");
+                                    if let Ok(mut map) = results.lock() {
+                                        map.insert(line_id, LineStatus::Failed);
+                                    }
+                                    if let Ok(mut map) = pending.lock() {
+                                        map.remove(&line_id);
+                                    }
+                                }
+                            }
+                        } else {
+                            // 补发也没确认：置失败，界面上出重试按钮
+                            if let Ok(mut map) = results.lock() {
+                                map.insert(line_id, LineStatus::Failed);
+                            }
+                            if let Ok(mut map) = pending.lock() {
+                                map.remove(&line_id);
+                            }
+                        }
+                    }
+                })
+                .ok();
+        }
+
         Self {
             lang: signal(resolve_lang(&settings)),
             page: signal(Page::People),
@@ -229,7 +394,7 @@ impl State {
             web_hub,
             peer_mirror,
             settings: RefCell::new(settings),
-            dirty: Cell::new(migrated_dir),
+            dirty: Cell::new(migrated),
             panel: RefCell::new(None),
             panel_at: Cell::new(None),
             tray_anchor: Cell::new(None),
@@ -248,9 +413,11 @@ impl State {
             clear_tick: signal(0),
             history: RefCell::new(HashMap::new()),
             draft: RefCell::new(String::new()),
+            selection: RefCell::new(String::new()),
             rebuild_key: Cell::new(0),
             line_seq: Cell::new(0),
-            send_results: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            send_results,
+            pending_acks,
             drag_files: RefCell::new(None),
             drag_peers: RefCell::new(Vec::new()),
         }
@@ -268,7 +435,7 @@ impl State {
         let peers: Vec<Device> = discovery.peers().into_iter().map(Device::from).collect();
 
         // 同步镜像给 H5：/api/peers 列表 + /api/relay 代转发查地址
-        let mirror_list: Vec<MirrorPeer> = peers
+        let mut mirror_list: Vec<MirrorPeer> = peers
             .iter()
             .map(|p| MirrorPeer {
                 id: p.id.clone(),
@@ -279,6 +446,51 @@ impl State {
                 online: p.online,
             })
             .collect();
+
+        // 桌面端会把离线聊天联系人压灰显示，H5 拿同一份：补进镜像
+        {
+            let known: std::collections::HashSet<String> =
+                mirror_list.iter().map(|m| m.id.clone()).collect();
+
+            for c in self.chat_contacts.get_untracked() {
+                if !known.contains(&c.peer_id) {
+                    mirror_list.push(MirrorPeer {
+                        id: c.peer_id.clone(),
+                        name: c.name.clone(),
+                        platform: c.platform.clone(),
+                        ip: String::new(),
+                        port: 0,
+                        online: false,
+                    });
+                }
+            }
+        }
+        // 宿主自己也进镜像：手机能把「被扫码的电脑」当联系人聊天，
+        // relay 发回本机 /api/text，消息落本机收件箱
+        {
+            let settings = self.settings.borrow();
+            let platform = if cfg!(target_os = "macos") {
+                "mac"
+            } else if cfg!(target_os = "linux") {
+                "linux"
+            } else {
+                "windows"
+            };
+
+            mirror_list.insert(
+                0,
+                MirrorPeer {
+                    id: settings.device_id.clone(),
+                    name: settings.device_name.clone(),
+                    platform: platform.to_owned(),
+                    ip: ls_core::naming::local_ipv4()
+                        .map(|ip| ip.to_string())
+                        .unwrap_or_default(),
+                    port: ls_core::transfer::PORT,
+                    online: true,
+                },
+            );
+        }
         ls_core::transfer::set_mirror(&self.peer_mirror, mirror_list);
 
         if !same_peers(&self.peers.get_untracked(), &peers) {
@@ -314,10 +526,18 @@ impl State {
                 &device_id,
                 ChatLine {
                     outgoing: false,
+                    file: match item.kind {
+                        ls_core::transfer::Kind::File => Some((
+                            item.text.clone(),
+                            item.path.clone().unwrap_or_default(),
+                        )),
+                        _ => None,
+                    },
                     text: item.text.clone(),
                     at: item.at,
                     id: 0,
                     status: LineStatus::Sent,
+                    mid: String::new(),
                 },
             );
 
@@ -407,6 +627,11 @@ impl State {
     pub fn active_peer(&self) -> Option<Device> {
         let id = self.active.get_untracked()?;
 
+        self.peer_by_id(&id)
+    }
+
+    /// 按 id 找联系人：在线表优先，查不到退到聊天联系人
+    fn peer_by_id(&self, id: &str) -> Option<Device> {
         if let Some(peer) = self
             .peers
             .get_untracked()
@@ -423,14 +648,14 @@ impl State {
             .find(|contact| contact.peer_id == id);
         let name = match chat.as_ref().map(|contact| contact.name.clone()) {
             Some(name) if !name.is_empty() => name,
-            _ => self.resolve_name(&id),
+            _ => self.resolve_name(id),
         };
         let platform = chat
             .map(|contact| Platform::from_key(&contact.platform))
             .unwrap_or(Platform::Windows);
 
         Some(Device {
-            id,
+            id: id.to_owned(),
             name,
             platform,
             ip: String::new(),
@@ -449,10 +674,46 @@ impl State {
         self.draft.replace(text);
     }
 
-    /// 造一条出站消息：领编号、初始状态「发送中」
-    fn outgoing_line(&self, text: String) -> ChatLine {
+    /// 记录会话里选中的文字（右键「引用」用）
+    pub fn set_selection(&self, text: String) {
+        self.selection.replace(text);
+    }
+
+    /// 把选中的文字以引用形式塞进输入框
+    pub fn quote_selection(&self) {
+        let selected = self.selection.borrow().trim().to_owned();
+
+        if selected.is_empty() {
+            return;
+        }
+
+        let quoted = selected
+            .lines()
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut draft = self.draft.borrow().clone();
+
+        if !draft.is_empty() && !draft.ends_with('\n') {
+            draft.push('\n');
+        }
+
+        draft.push_str(&quoted);
+        draft.push('\n');
+        self.draft.replace(draft);
+
+        // 输入框的 default_value 只在重挂载时生效：换结构 + 换 key
+        self.rebuild_key.set(self.rebuild_key.get() + 1);
+        self.clear_tick
+            .set(self.clear_tick.get_untracked().wrapping_add(1));
+    }
+
+    /// 造一条出站消息：领编号、初始状态「发送中」；`file` 非空即文件消息
+    fn outgoing_line(&self, text: String, file: Option<(String, std::path::PathBuf)>) -> ChatLine {
         let id = self.line_seq.get();
         self.line_seq.set(id + 1);
+        let mid = format!("{}-{id}", self.settings.borrow().device_id);
 
         ChatLine {
             outgoing: true,
@@ -460,6 +721,8 @@ impl State {
             at: std::time::Instant::now(),
             id,
             status: LineStatus::Sending,
+            mid,
+            file,
         }
     }
 
@@ -474,11 +737,12 @@ impl State {
         }
 
         if let Some(peer) = self.active_peer() {
-            let line = self.outgoing_line(text.clone());
+            let line = self.outgoing_line(text.clone(), None);
+            let mid = line.mid.clone();
             let line_id = line.id;
             self.push_line(&peer.id, line);
             self.record_chat(&peer.id, &peer.name, peer.platform.key());
-            self.transfer_to(&peer, &text, None, line_id);
+            self.transfer_to(&peer, &text, None, line_id, &mid);
         }
 
         self.reset_draft();
@@ -528,11 +792,63 @@ impl State {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| "文件".to_owned());
 
-        let line = self.outgoing_line(format!("[文件] {name}"));
+        let line = self.outgoing_line(name.clone(), Some((name, path.clone())));
+        let mid = line.mid.clone();
         let line_id = line.id;
         self.push_line(&peer.id, line);
         self.record_chat(&peer.id, &peer.name, peer.platform.key());
-        self.transfer_to(peer, "", Some(path), line_id);
+        self.transfer_to(peer, "", Some(path), line_id, &mid);
+    }
+
+    /// 手动补发一条失败的出站消息：行状态回「发送中」，同 id 重发
+    pub fn retry_line(&self, line_id: u64) {
+        let found = {
+            let history = self.history.borrow();
+
+            history.iter().find_map(|(id, lines)| {
+                lines
+                    .iter()
+                    .find(|line| line.id == line_id && line.outgoing)
+                    .map(|line| (id.clone(), line.clone()))
+            })
+        };
+
+        let Some((device_id, line)) = found else {
+            return;
+        };
+        let Some(peer) = self.peer_by_id(&device_id) else {
+            return;
+        };
+
+        {
+            let mut history = self.history.borrow_mut();
+
+            if let Some(lines) = history.get_mut(&device_id) {
+                if let Some(target) = lines.iter_mut().find(|l| l.id == line_id) {
+                    target.status = LineStatus::Sending;
+                }
+            }
+        }
+
+        if self.active.get_untracked().as_deref() == Some(device_id.as_str()) {
+            self.show_lines(&device_id);
+        }
+
+        let file = match &line.file {
+            Some((_, path)) if path.exists() => Some(path.clone()),
+            _ => None,
+        };
+
+        if line.file.is_some() && file.is_none() {
+            // 原文件已不在，没法补发
+            if let Ok(mut map) = self.send_results.lock() {
+                map.insert(line_id, LineStatus::Failed);
+            }
+
+            return;
+        }
+
+        self.transfer_to(&peer, &line.text, file, line_id, &line.mid);
     }
 
     fn transfer_to(
@@ -541,6 +857,7 @@ impl State {
         text: &str,
         file: Option<std::path::PathBuf>,
         line_id: u64,
+        mid: &str,
     ) {
         let port = if peer.port == 0 {
             ls_core::transfer::PORT
@@ -553,50 +870,87 @@ impl State {
         let from = self.name.get_untracked();
         let from_id = self.settings.borrow().device_id.clone();
         let text = text.to_owned();
+        let mid = mid.to_owned();
         let results = self.send_results.clone();
+        let pending = self.pending_acks.clone();
+
+        log::info!("后台发送线程启动：file={} text={}", file.is_some(), !text.is_empty());
 
         std::thread::spawn(move || {
-            let status = match file {
+            let done = |status: LineStatus| {
+                if let Ok(mut map) = results.lock() {
+                    map.insert(line_id, status);
+                }
+            };
+
+            match file {
                 // 网页设备只能收文字：文件没有落盘通道，直接判失败
                 Some(_) if web => {
                     log::info!("{web_id} 是网页设备，收不了文件");
-                    LineStatus::Failed
+                    done(LineStatus::Failed);
                 }
-                Some(path) => match ls_core::transfer::send_file(&ip, port, &from, &from_id, &path)
-                {
-                    Ok(ls_core::transfer::FileResult::Delivered) => LineStatus::Sent,
-                    Ok(ls_core::transfer::FileResult::Declined) => {
-                        log::info!("{ip}:{port} 拒收了文件");
-                        LineStatus::Failed
-                    }
-                    Ok(ls_core::transfer::FileResult::Timeout) => {
-                        log::warn!("{ip}:{port} 一直没点接收，放弃");
-                        LineStatus::Failed
-                    }
-                    Err(err) => {
-                        log::warn!("发给 {ip}:{port} 失败：{err}");
-                        LineStatus::Failed
-                    }
-                },
-                None => {
-                    let sent = if web {
-                        ls_core::transfer::send_text_web(&ip, port, &web_id, &from, &text)
-                    } else {
-                        ls_core::transfer::send_text(&ip, port, &from, &from_id, &text)
+                Some(path) => {
+                    let status = match ls_core::transfer::send_file(&ip, port, &from, &from_id, &path)
+                    {
+                        Ok(ls_core::transfer::FileResult::Delivered) => LineStatus::Sent,
+                        Ok(ls_core::transfer::FileResult::Declined) => {
+                            log::info!("{ip}:{port} 拒收了文件");
+                            LineStatus::Failed
+                        }
+                        Ok(ls_core::transfer::FileResult::Timeout) => {
+                            log::warn!("{ip}:{port} 一直没点接收，放弃");
+                            LineStatus::Failed
+                        }
+                        Err(err) => {
+                            log::warn!("发给 {ip}:{port} 失败：{err}");
+                            LineStatus::Failed
+                        }
                     };
+                    done(status);
+                }
+                None => {
+                    if web {
+                        // 进了宿主的暂存箱还不算送达，交给 ack 线程盯 acked 游标
+                        match ls_core::transfer::send_text_web(
+                            &ip, port, &web_id, &mid, &from, &text,
+                        ) {
+                            Ok(seq) => {
+                                if let Ok(mut map) = pending.lock() {
+                                    map.insert(
+                                        line_id,
+                                        PendingAck {
+                                            ip,
+                                            port,
+                                            web_id,
+                                            seq,
+                                            mid,
+                                            from,
+                                            text,
+                                            attempts: 0,
+                                            since: std::time::Instant::now(),
+                                        },
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                log::warn!("发给 {web_id} 失败：{err}");
+                                done(LineStatus::Failed);
+                            }
+                        }
 
-                    match sent {
+                        return;
+                    }
+
+                    let status = match ls_core::transfer::send_text(&ip, port, &from, &from_id, &text)
+                    {
                         Ok(()) => LineStatus::Sent,
                         Err(err) => {
                             log::warn!("发给 {ip}:{port} 失败：{err}");
                             LineStatus::Failed
                         }
-                    }
+                    };
+                    done(status);
                 }
-            };
-
-            if let Ok(mut map) = results.lock() {
-                map.insert(line_id, status);
             }
         });
     }
@@ -748,6 +1102,11 @@ impl State {
 
     /// 松手：落在某个头像上就直接把文件发过去（发送方免确认，接收方仍弹确认卡片）
     pub fn file_dropped(&self, index: Option<usize>) {
+        log::info!(
+            "松手处理：index={index:?} 有暂存文件={} 环内设备数={}",
+            self.drag_files.borrow().is_some(),
+            self.drag_peers.borrow().len()
+        );
         let paths = self.drag_files.borrow_mut().take();
         let peers = self.drag_peers.borrow().clone();
         self.ring.set(false);
@@ -759,9 +1118,17 @@ impl State {
             return;
         };
 
+        log::info!(
+            "目标设备：{} ip={} port={} platform={:?} online={}",
+            peer.name,
+            peer.ip,
+            peer.port,
+            peer.platform.key(),
+            peer.online
+        );
+
         if peer.platform.is_web() {
             log::info!("{} 是网页设备，收不了文件", peer.name);
-            return;
         }
 
         if !peer.online {
@@ -773,11 +1140,12 @@ impl State {
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_else(|| "文件".to_owned());
-            let line = self.outgoing_line(format!("[文件] {name}"));
+            let line = self.outgoing_line(name.clone(), Some((name, path.clone())));
+            let mid = line.mid.clone();
             let line_id = line.id;
             self.push_line(&peer.id, line);
             self.record_chat(&peer.id, &peer.name, peer.platform.key());
-            self.transfer_to(peer, "", Some(path), line_id);
+            self.transfer_to(peer, "", Some(path), line_id, &mid);
         }
     }
 
@@ -1099,7 +1467,10 @@ pub(crate) fn recent_messages(history: &HashMap<String, Vec<ChatLine>>) -> Vec<M
             lines.iter().map(move |line| MessageRow {
                 id: id.clone(),
                 name: id.clone(),
-                text: line.text.clone(),
+                text: match &line.file {
+                    Some(_) => format!("[文件] {}", line.text),
+                    None => line.text.clone(),
+                },
                 at: line.at,
                 outgoing: line.outgoing,
             })
@@ -1210,6 +1581,8 @@ mod tests {
                 at: now - Duration::from_secs(60),
                 id: 0,
                 status: LineStatus::Sent,
+                mid: String::new(),
+                file: None,
             }],
         );
         history.insert(
@@ -1220,6 +1593,8 @@ mod tests {
                 at: now - Duration::from_secs(2),
                 id: 1,
                 status: LineStatus::Sent,
+                mid: String::new(),
+                file: None,
             }],
         );
 
@@ -1243,6 +1618,8 @@ mod tests {
                 at: now - Duration::from_secs(10),
                 id: 0,
                 status: LineStatus::Sent,
+                mid: String::new(),
+                file: None,
             }],
         );
 

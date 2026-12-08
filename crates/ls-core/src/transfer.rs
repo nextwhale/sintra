@@ -188,13 +188,21 @@ fn handle(
 
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/") => respond(&mut stream, 302, "text/plain; charset=utf-8", b"", Some("/m")),
-        ("GET", "/m") => respond(
-            &mut stream,
-            200,
-            "text/html; charset=utf-8",
-            ls_web::INDEX.as_bytes(),
-            None,
-        ),
+        ("GET", "/m") => {
+            // 页面初始文案是中文，语言先按 Accept-Language（浏览器网页语言列表）定，
+            // 脚本里没有再退到 navigator.language
+            let mut page = match request
+                .header("accept-language")
+                .as_deref()
+                .and_then(page_lang)
+            {
+                Some(lang) => format!(r#"<script>window.__LS_LANG="{lang}"</script>"#),
+                None => String::new(),
+            };
+            page.push_str(ls_web::INDEX);
+
+            respond(&mut stream, 200, "text/html; charset=utf-8", page.as_bytes(), None);
+        }
         ("POST", "/api/text") => {
             let text = String::from_utf8_lossy(&request.body).trim().to_owned();
 
@@ -309,9 +317,10 @@ fn handle(
             web.register(WebPeer { id, name, device });
             respond(&mut stream, 200, "application/json", br#"{"ok":true}"#, None);
         }
-        // 桌面→网页：消息暂存在宿主，等手机轮询取走
+        // 桌面→网页：消息暂存在宿主，等手机轮询取走；mid 是发送端消息 id，供去重
         ("POST", "/api/push") => {
             let id = request.query("id").unwrap_or_default();
+            let mid = request.query("mid").unwrap_or_default();
             let from = request.query("from").unwrap_or_else(|| "电脑".to_owned());
             let text = String::from_utf8_lossy(&request.body).trim().to_owned();
 
@@ -320,7 +329,7 @@ fn handle(
                 return;
             }
 
-            let seq = web.push(&id, from, text);
+            let seq = web.push(&id, &mid, from, text);
             let body = format!(r#"{{"ok":true,"seq":{seq}}}"#);
             respond(&mut stream, 200, "application/json", body.as_bytes(), None);
         }
@@ -335,13 +344,26 @@ fn handle(
                 .iter()
                 .map(|msg| {
                     format!(
-                        r#"{{"from":"{}","text":"{}"}}"#,
+                        r#"{{"id":"{}","from":"{}","text":"{}"}}"#,
+                        json_escape(&msg.id),
                         json_escape(&msg.from),
                         json_escape(&msg.text)
                     )
                 })
                 .collect();
             let body = format!(r#"{{"ok":true,"next":{next},"msgs":[{}]}}"#, list.join(","));
+
+            respond(&mut stream, 200, "application/json", body.as_bytes(), None);
+        }
+        // 发送端查询：seq 及之前的消息是否已被手机取走
+        ("GET", "/api/acked") => {
+            let id = request.query("id").unwrap_or_default();
+            let seq = request
+                .query("seq")
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            let delivered = web.acked(&id) >= seq;
+            let body = format!(r#"{{"ok":true,"delivered":{delivered}}}"#);
 
             respond(&mut stream, 200, "application/json", body.as_bytes(), None);
         }
@@ -381,9 +403,11 @@ fn handle(
                 .ok()
                 .and_then(|l| l.iter().find(|p| p.id == to).cloned());
 
+            let mid = request.query("mid").unwrap_or_default();
+
             let ok = match entry {
                 Some(peer) if peer.platform.starts_with("web-") => {
-                    web.push(&to, from, text);
+                    web.push(&to, &mid, from, text);
                     true
                 }
                 Some(peer) => {
@@ -393,7 +417,7 @@ fn handle(
                 }
                 // 镜像里没有：多半是同一宿主上的另一台网页设备，直接暂存
                 None => {
-                    web.push(&to, from, text);
+                    web.push(&to, &mid, from, text);
                     true
                 }
             };
@@ -530,10 +554,19 @@ struct Request {
     method: String,
     path: String,
     query: String,
+    headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
 
 impl Request {
+    /// 请求头取值（名字大小写不敏感）
+    fn header(&self, name: &str) -> Option<String> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    }
+
     /// `?from=%E6%89%8B%E6%9C%BA` 里取一个值（已解码）
     fn query(&self, key: &str) -> Option<String> {
         for pair in self.query.split('&') {
@@ -584,12 +617,17 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     };
 
     let mut length = 0usize;
+    let mut headers = Vec::new();
 
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
+            let name = name.trim().to_owned();
+
+            if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap_or(0);
             }
+
+            headers.push((name, value.trim().to_owned()));
         }
     }
 
@@ -615,8 +653,20 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
         method,
         path,
         query,
+        headers,
         body,
     })
+}
+
+/// Accept-Language → 页面语言：取权重最高的第一项，zh* 算中文，其余非空算英文
+fn page_lang(header: &str) -> Option<&'static str> {
+    let first = header.split(',').next()?.split(';').next()?.trim().to_lowercase();
+
+    if first.is_empty() {
+        return None;
+    }
+
+    Some(if first.starts_with("zh") { "zh" } else { "en" })
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -642,7 +692,7 @@ fn respond(
     };
 
     let mut head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
         body.len()
     );
 
@@ -677,23 +727,41 @@ pub fn send_text(
     post(addr, port, request.as_bytes())
 }
 
-/// 桌面→网页设备：消息打到宿主的 `/api/push`，手机轮询取走
+/// 桌面→网页设备：消息打到宿主的 `/api/push`，手机轮询取走。
+/// 返回宿主分配的序号，配合 `query_acked` 判断是否已被取走
 pub fn send_text_web(
     addr: &str,
     port: u16,
     web_id: &str,
+    mid: &str,
     from: &str,
     text: &str,
-) -> std::io::Result<()> {
+) -> std::io::Result<u64> {
     let request = format!(
-        "POST /api/push?id={}&from={} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST /api/push?id={}&mid={}&from={} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         percent_encode(web_id),
+        percent_encode(mid),
         percent_encode(from),
         text.len(),
         text
     );
 
-    post(addr, port, request.as_bytes())
+    let reply = exchange(addr, port, request.as_bytes())?;
+
+    json_num(&reply, "seq").ok_or_else(|| std::io::Error::other("宿主没有返回序号"))
+}
+
+/// 查询某台网页设备是否已取走 `seq` 及之前的消息；查不到按未送达算
+pub fn query_acked(addr: &str, port: u16, web_id: &str, seq: u64) -> bool {
+    let request = format!(
+        "GET /api/acked?id={}&seq={seq} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n",
+        percent_encode(web_id),
+    );
+
+    match exchange(addr, port, request.as_bytes()) {
+        Ok(body) => body.contains("\"delivered\":true"),
+        Err(_) => false,
+    }
 }
 
 /// 文件发送结果：对方接收、拒绝，或等太久
@@ -803,6 +871,18 @@ fn json_field(body: &str, key: &str) -> Option<String> {
     let rest = &body[start..];
 
     Some(rest.split('"').next()?.to_owned())
+}
+
+/// 数字字段：`"seq":12`
+fn json_num(body: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\":");
+    let start = body.find(&needle)? + needle.len();
+    let digits = body[start..]
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect::<String>();
+
+    digits.parse().ok()
 }
 
 fn post(addr: &str, port: u16, request: &[u8]) -> std::io::Result<()> {
@@ -1040,7 +1120,12 @@ mod tests {
         )
         .unwrap();
 
-        send_text_web("127.0.0.1", port, "web-abc", "客厅台式", "你好手机").unwrap();
+        let seq =
+            send_text_web("127.0.0.1", port, "web-abc", "m-1", "客厅台式", "你好手机").unwrap();
+        assert_eq!(seq, 1);
+
+        // 取走前不该算送达
+        assert!(!query_acked("127.0.0.1", port, "web-abc", seq));
 
         let poll = format!("GET /api/poll?id=web-abc&since=0 HTTP/1.1\r\nHost: x\r\n\r\n");
         let reply = exchange("127.0.0.1", port, poll.as_bytes()).unwrap();
@@ -1048,9 +1133,13 @@ mod tests {
         assert!(reply.contains("\"ok\":true"));
         assert!(reply.contains("客厅台式"));
         assert!(reply.contains("你好手机"));
+        assert!(reply.contains("\"id\":\"m-1\""), "poll 要带消息 id 供去重");
+
+        // 手机取走后 acked 应推进
+        assert!(query_acked("127.0.0.1", port, "web-abc", seq));
 
         // 取走后再轮询不该重复
-        let again = format!("GET /api/poll?id=web-abc&since=1 HTTP/1.1\r\nHost: x\r\n\r\n");
+        let again = format!("GET /api/poll?id=web-abc&since={seq} HTTP/1.1\r\nHost: x\r\n\r\n");
         let reply2 = exchange("127.0.0.1", port, again.as_bytes()).unwrap();
 
         assert!(!reply2.contains("你好手机"));
@@ -1115,6 +1204,14 @@ mod tests {
         assert_eq!(seq, 1);
         assert_eq!(msgs[0].from, "客厅");
         assert_eq!(msgs[0].text, "你好");
+    }
+
+    #[test]
+    fn page_lang_follows_first_accept_language() {
+        assert_eq!(page_lang("en-US,en;q=0.9,zh-CN;q=0.8"), Some("en"));
+        assert_eq!(page_lang("zh-CN,zh;q=0.9"), Some("zh"));
+        assert_eq!(page_lang("zh-TW"), Some("zh"));
+        assert_eq!(page_lang(""), None);
     }
 
     #[test]

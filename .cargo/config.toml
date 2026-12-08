@@ -3,3 +3,12 @@
 # 若某台 Windows 机器的默认工具链切到了 MSVC，用
 #   cargo build --target x86_64-pc-windows-gnu
 # 覆盖即可。
+
+# npm run 式的简化命令。
+# 依赖本目录的 rustup override（stable-x86_64-pc-windows-gnu）决定工具链：
+#   rustup override set stable-x86_64-pc-windows-gnu
+# mac/linux 上 override 不存在时走各自默认工具链，别名同样可用。
+[alias]
+r = ["run", "-p", "ls-app"]
+b = ["build", "--release", "-p", "ls-app"]
+t = ["test", "-p", "ls-app", "-p", "ls-core"]
