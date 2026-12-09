@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    # Linux 实测：GTK4 下编译 + 全部测试（文件对话框、托盘等平台层在 CI 至少保证可编译可测）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 GTK4 开发库
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
+      - name: 测试
+        run: cargo test --workspace
+      - name: 发布构建
+        run: cargo build --release -p ls-app
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-sender-nsh-linux
+          path: target/release/local-sender-nsh
+
+  macos:
+    # Mac 适配验证：本机是 Windows，macOS 编译只能在 CI 上过
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 测试
+        run: cargo test --workspace
+      - name: 发布构建
+        run: cargo build --release -p ls-app
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-sender-nsh-macos
+          path: target/release/local-sender-nsh
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 测试
+        run: cargo test --workspace
+      - name: 发布构建
+        run: cargo build --release -p ls-app
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-sender-nsh-windows
+          path: target/release/local-sender-nsh.exe
