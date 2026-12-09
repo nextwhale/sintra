@@ -45,8 +45,8 @@ pub fn content() -> impl IntoElement {
         .child(card(
             "胶囊",
             view().flex_row().gap(px(6.0))
-                .child(widgets::pill(Some(Icon::Clock), "最近", true, || {}))
-                .child(widgets::pill(Some(Icon::Qr), "扫码", false, || {}))
+                .child(widgets::pill(Some(Icon::Chat), "消息", true, || {}))
+                .child(widgets::pill(Some(Icon::Contacts), "联系人", false, || {}))
                 .child(widgets::pill(Some(Icon::Settings), "设置", false, || {}))
                 .into_element(),
         ))

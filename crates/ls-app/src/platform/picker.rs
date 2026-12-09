@@ -1,4 +1,5 @@
-//! 原生「选择文件」对话框：Windows 走 Win32，macOS 走 AppKit 的 NSOpenPanel。
+//! 原生「选择文件」对话框：Windows 走 Win32，macOS 走 AppKit 的 NSOpenPanel，
+//! Linux 走 GTK4 的 FileChooserNative（须在 GTK 主线程调用）。
 
 use std::path::PathBuf;
 
@@ -72,7 +73,48 @@ pub fn pick_file() -> Option<PathBuf> {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+/// GTK 的对话框响应要靠主循环派发，这里用嵌套 `MainLoop` 等待：
+/// 调用方经 `run_on_main_thread` 进来，嵌套循环期间 GTK 事件照常转。
+/// `run()` 会阻塞所在线程，所以绝不能在 GTK 主线程之外调用。
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub fn pick_file() -> Option<PathBuf> {
+    use gtk4::prelude::*;
+
+    let dialog = gtk4::FileChooserNative::builder()
+        .title("选择要发送的文件")
+        .action(gtk4::FileChooserAction::Open)
+        .select_multiple(false)
+        .build();
+
+    let picked: std::rc::Rc<std::cell::RefCell<Option<PathBuf>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let loop_ = gtk4::glib::MainLoop::new(None, false);
+
+    let on_response = {
+        let picked = picked.clone();
+        let loop_ = loop_.clone();
+
+        move |dialog: &gtk4::FileChooserNative, response: gtk4::ResponseType| {
+            if response == gtk4::ResponseType::Accept {
+                *picked.borrow_mut() = dialog.file().and_then(|file| file.path());
+            }
+
+            loop_.quit();
+        }
+    };
+
+    dialog.connect_response(on_response);
+    dialog.show();
+    loop_.run();
+
+    picked.borrow().clone()
+}
+
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
 pub fn pick_file() -> Option<PathBuf> {
     None
 }

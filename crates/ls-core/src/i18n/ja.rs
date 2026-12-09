@@ -35,7 +35,7 @@ pub const TR: Tr = Tr {
     file_offer: "{} からファイルが届きました",
     action_accept: "受け取る",
     action_reject: "断る",
-    tab_messages: "🕰 メッセージ",
+    tab_messages: "メッセージ",
     tab_contacts: "連絡先",
     filter_hint: "連絡先を絞り込む…",
     empty_messages: "メッセージはまだありません",

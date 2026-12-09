@@ -35,7 +35,7 @@ pub const TR: Tr = Tr {
     file_offer: "{} ส่งไฟล์มา",
     action_accept: "รับ",
     action_reject: "ปฏิเสธ",
-    tab_messages: "🕰 ข้อความ",
+    tab_messages: "ข้อความ",
     tab_contacts: "รายชื่อ",
     filter_hint: "กรองรายชื่อ…",
     empty_messages: "ยังไม่มีข้อความ",

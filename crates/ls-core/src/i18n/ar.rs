@@ -35,7 +35,7 @@ pub const TR: Tr = Tr {
     file_offer: "أرسل {} ملفًا",
     action_accept: "قبول",
     action_reject: "رفض",
-    tab_messages: "🕰 الرسائل",
+    tab_messages: "الرسائل",
     tab_contacts: "جهات الاتصال",
     filter_hint: "تصفية جهات الاتصال…",
     empty_messages: "لا توجد رسائل بعد",

@@ -1,4 +1,4 @@
-// Windows 是窗口子系统，没有控制台；macOS 保留正常进程。
+// Windows 是窗口子系统，没有控制台；macOS / Linux 保留正常进程。
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
@@ -104,6 +104,34 @@ fn main() -> std::process::ExitCode {
     log::warn!("run_app 返回：事件循环结束，进程退出");
 
     result
+}
+
+/// Linux：GTK4 后端。单实例交给 `single_instance`（GApplication over D-Bus）；
+/// 托盘/通知由后端接管。桌宠的透明浮窗在 Linux 上仍是空实现
+/// （`platform::overlay` 的兜底 backend），面板与托盘不受影响。
+/// 注意 rust 的 ohos 目标 `target_os` 也是 `linux`，用 `target_env` 排除；
+/// 鸿蒙（平板）端走 `nsh-platform-harmonyos` 的 nshm 打包链，不经这里。
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+fn main() -> std::process::ExitCode {
+    init_logging();
+
+    let root = nsh_platform_linux::Root::of::<app::Root>().main_window_json(MAIN_WINDOW);
+
+    // Linux 的 run_app 返回 glib::ExitCode，转成进程退出码
+    let result = nsh_platform_linux::run_app(
+        nsh_platform_linux::AppSource::Rust(root),
+        nsh_platform_linux::AppOptions {
+            title: "轻传".to_owned(),
+            app_id: "com.qingchuan.local-sender".to_owned(),
+            size: (300, 380),
+            single_instance: true,
+            ..Default::default()
+        },
+    );
+
+    log::warn!("run_app 返回：事件循环结束，进程退出");
+
+    result.into()
 }
 
 /// 窗口子系统没有 stderr，`env_logger::init()` 默认写 stderr 等于扔掉；
