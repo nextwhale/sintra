@@ -14,15 +14,15 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use nsh_core::element::run_on_main_thread;
 use nsh_platform_macos::objc2::{
     ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel, rc::Retained,
-    runtime::{AnyClass, AnyObject, Bool, ProtocolObject},
+    runtime::{AnyObject, ProtocolObject},
 };
 use nsh_platform_macos::objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSDraggingInfo, NSDragOperation, NSEvent, NSFloatingWindowLevel,
-    NSGraphicsContext, NSPasteboardTypeFileURL, NSScreen, NSView, NSWindow,
+    NSBackingStoreType, NSColor, NSDraggingDestination, NSDraggingInfo, NSDragOperation, NSEvent,
+    NSFloatingWindowLevel, NSGraphicsContext, NSPasteboardTypeFileURL, NSScreen, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use nsh_platform_macos::objc2_foundation::{
-    NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSTimer,
+    NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSTimer, NSURL,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -71,6 +71,10 @@ thread_local! {
     static WINDOW: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
     static IMAGE: RefCell<Option<CFRetained<CGImage>>> = const { RefCell::new(None) };
     static LOCAL: RefCell<Local> = RefCell::new(Local::default());
+    /// 宠物开关的暂存：`set_visible` 在引擎线程每帧调用，不能去抢主线程
+    /// tick 渲染期间持有的 `shared()` 锁（渲染上百毫秒，引擎线程会被卡死）。
+    /// 只有主线程读写它，tick 里再并进 `shared().visible`。
+    static VISIBLE: RefCell<bool> = const { RefCell::new(true) };
 }
 
 #[derive(Default)]
@@ -84,7 +88,9 @@ struct Local {
     /// 当前窗口边长（逻辑点），扩展/收起时用来保持中心不动
     side: f32,
     lbutton: bool,
-    /// 文件拖到第几个头像上（None = 不在头像上）
+    /// 有文件正在窗口上方拖动：期间禁止穿透，保证拖放命中测试能落到窗口
+    drop_active: bool,
+    /// 文件拖到第几个头像上（高亮用）
     drag_hover: Option<usize>,
 }
 
@@ -154,39 +160,74 @@ define_class!(
             });
         }
 
-        #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            dragging_updated_body(sender)
+    }
+
+    // SAFETY: AppKit 在主线程调用这些拖放回调，类型与 NSDraggingDestination 一致。
+    unsafe impl NSDraggingDestination for PetView {
+    #[unsafe(method(draggingEntered:))]
+    fn dragging_entered(
+        &self,
+        sender: &ProtocolObject<dyn NSDraggingInfo>,
+    ) -> NSDragOperation {
+        // 拖动期间禁止穿透，保证 updated / perform 命中测试能落到本窗口
+        LOCAL.with(|cell| cell.borrow_mut().drop_active = true);
+        let paths = paths_from_drag(sender);
+        if !paths.is_empty() {
+            // 拖文件进来：暂存路径、展开「在线 + 最近联系」环形
+            shared().events.push_back(Event::DragFiles(paths));
         }
+        // 首帧环形还没展开也要接受，让用户能把文件挪到头像上
+        NSDragOperation::Copy
+    }
 
-        #[unsafe(method(draggingUpdated:))]
-        fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            dragging_updated_body(sender)
-        }
+    #[unsafe(method(draggingUpdated:))]
+    fn dragging_updated(
+        &self,
+        sender: &ProtocolObject<dyn NSDraggingInfo>,
+    ) -> NSDragOperation {
+        LOCAL.with(|cell| cell.borrow_mut().drop_active = true);
+        // 高亮当前悬停的头像；鼠标在宠物中心（非头像）时也不取消拖动
+        let hover = drag_hit(sender);
+        LOCAL.with(|cell| cell.borrow_mut().drag_hover = hover);
+        NSDragOperation::Copy
+    }
 
-        #[unsafe(method(draggingExited:))]
-        fn dragging_exited(&self, _sender: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
-            LOCAL.with(|cell| cell.borrow_mut().drag_hover = None);
-            shared().events.push_back(Event::DragLeave);
-        }
+    #[unsafe(method(draggingExited:))]
+    fn dragging_exited(&self, _sender: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+        LOCAL.with(|cell| {
+            let mut local = cell.borrow_mut();
+            local.drag_hover = None;
+            local.drop_active = false;
+        });
+        shared().events.push_back(Event::DragLeave);
+    }
 
-        #[unsafe(method(performDragOperation:))]
-        fn perform_drag_operation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
-            let index = drop_hit(&sender.draggingLocation());
-            let pasteboard = sender.draggingPasteboard();
-            let objects = unsafe { pasteboard.readObjectsForClasses_options(&pasteboard_classes(), None) };
-            let paths = objects
-                .map(|array| crate::state::drop_paths(&array))
-                .unwrap_or_default();
+    #[unsafe(method(prepareForDragOperation:))]
+    fn prepare_for_drag(&self, _sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+        true
+    }
 
-            if paths.is_empty() {
-                return false.into();
-            }
+    #[unsafe(method(performDragOperation:))]
+    fn perform_drag(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+        let index = drag_hit(sender);
+        log::info!("拖放松手：命中头像 {index:?}");
+        LOCAL.with(|cell| {
+            let mut local = cell.borrow_mut();
+            local.drag_hover = None;
+            local.drop_active = false;
+        });
+        shared().events.push_back(Event::FileDropped(index));
+        true
+    }
 
-            shared().events.push_back(Event::FileDropped(index));
-            DRAG_PATHS.with(|cell| *cell.borrow_mut() = Some(paths));
-            true.into()
-        }
+    #[unsafe(method(draggingEnded:))]
+    fn dragging_ended(&self, _sender: &ProtocolObject<dyn NSDraggingInfo>) {
+        LOCAL.with(|cell| {
+            cell.borrow_mut().drag_hover = None;
+            cell.borrow_mut().drop_active = false;
+        });
+
+    }
     }
 );
 
@@ -230,13 +271,11 @@ pub fn update(scene: Scene) {
 
 pub fn poll() -> Vec<Event> {
     let events: Vec<Event> = shared().events.drain(..).collect();
-
-    // `performDragOperation` 暂存的路径留给 app 层读；下一帧渲染前清掉
     events
 }
 
 pub fn set_visible(visible: bool) {
-    shared().visible = visible;
+    VISIBLE.with(|cell| *cell.borrow_mut() = visible);
 }
 
 fn init_window() {
@@ -322,45 +361,53 @@ fn tick_main() {
 
     let scale = screen_scale(mtm);
     let _screen_h = screen_height(mtm);
+    let visible = VISIBLE.with(|cell| *cell.borrow());
 
-    let mut state = shared();
-    state.scale = scale;
-    if let Some(pos) = state.pending.take() {
-        state.pos = pos;
-    }
+    // ① 短临界区：只搬数据，绝不渲染
+    let (ring_shown, scene) = {
+        let mut state = shared();
+        state.scale = scale;
+        state.visible = visible;
+        if let Some(pos) = state.pending.take() {
+            state.pos = pos;
+        }
 
-    if !state.visible {
-        LOCAL.with(|cell| {
-            let mut local = cell.borrow_mut();
-            if !local.hidden {
-                window.orderOut(None);
-                local.hidden = true;
-                log::info!("桌宠已隐藏（宠物开关关掉了）");
-            }
-        });
-        return;
-    }
+        if !state.visible {
+            LOCAL.with(|cell| {
+                let mut local = cell.borrow_mut();
+                if !local.hidden {
+                    window.orderOut(None);
+                    local.hidden = true;
+                    log::info!("桌宠已隐藏（宠物开关关掉了）");
+                }
+            });
+            return;
+        }
 
-    state.scene.phase += FRAME_SECONDS as f32;
+        state.scene.phase += FRAME_SECONDS as f32;
 
-    let expanded = state.scene.ring.is_some() || state.scene.bubble.is_some();
-    let side = if expanded { paint::RING } else { paint::PET };
-    let previous = LOCAL.with(|cell| cell.borrow().side);
-    if previous > 0.0 && previous != side {
-        let delta = (side - previous) / 2.0;
-        state.pos = (state.pos.0 - delta, state.pos.1 - delta);
-    }
+        let expanded = state.scene.ring.is_some() || state.scene.bubble.is_some();
+        let side = if expanded { paint::RING } else { paint::PET };
+        let previous = LOCAL.with(|cell| cell.borrow().side);
+        if previous > 0.0 && previous != side {
+            let delta = (side - previous) / 2.0;
+            state.pos = (state.pos.0 - delta, state.pos.1 - delta);
+        }
 
-    let pos = state.pos;
-    let ring_shown = state.scene.ring.is_some();
+        let ring_shown = state.scene.ring.is_some();
 
-    // 拖拽悬停高亮由窗口线程本地注入，App 侧不需要感知
-    let hover = LOCAL.with(|cell| cell.borrow().drag_hover);
-    let mut scene = state.scene.clone();
-    if let Some(ring) = scene.ring.as_mut() {
-        ring.hover = hover;
-    }
+        // 拖拽悬停高亮由窗口线程本地注入，App 侧不需要感知
+        let hover = LOCAL.with(|cell| cell.borrow().drag_hover);
+        let mut scene = state.scene.clone();
+        if let Some(ring) = scene.ring.as_mut() {
+            ring.hover = hover;
+        }
 
+        (ring_shown, scene)
+    };
+
+    // ② 锁外渲染：tiny-skia 光栅化最重的帧要上百毫秒，不能让引擎线程的
+    //    set_visible / poll 卡在 `shared()` 上（整个界面会跟着卡死）
     let pixmap = paint::render(&scene, scale);
     let alpha: Vec<u8> = pixmap.data().chunks_exact(4).map(|p| p[3]).collect();
     let alpha_width = pixmap.width();
@@ -372,7 +419,10 @@ fn tick_main() {
         view.setNeedsDisplay(true);
     }
 
-    LOCAL.with(|cell| {
+    let pos = shared().pos;
+
+    // ③ 命中测试与穿透切换：又只碰本地状态
+    let dismiss = LOCAL.with(|cell| {
         let mut local = cell.borrow_mut();
 
         if local.hidden {
@@ -381,8 +431,12 @@ fn tick_main() {
             log::info!("桌宠重新显示");
         }
 
-        local.side = side;
-        let frame = frame_of(pos, side, mtm);
+        local.side = if scene.ring.is_some() || scene.bubble.is_some() {
+            paint::RING
+        } else {
+            paint::PET
+        };
+        let frame = frame_of(pos, local.side, mtm);
         if frame != window.frame() {
             window.setFrame_display(frame, false);
         }
@@ -396,8 +450,7 @@ fn tick_main() {
         // 外部文件拖拽悬停时也不穿透，否则松手会落到别的窗口
         let buttons = NSEvent::pressedMouseButtons();
         let holding = buttons != 0;
-        let hover = local.drag_hover.is_some();
-        let want = paint::pass_through(a) && !local.dragging && !holding && !hover;
+        let want = paint::pass_through(a) && !local.dragging && !holding && !local.drop_active;
 
         let pressed = buttons & 1 != 0 && !local.lbutton;
         local.lbutton = buttons & 1 != 0;
@@ -410,8 +463,11 @@ fn tick_main() {
         }
 
         dismiss
-    })
-    .then(|| shared().events.push_back(Event::Dismiss));
+    });
+
+    if dismiss {
+        shared().events.push_back(Event::Dismiss);
+    }
 }
 
 /* ---------- 鼠标 ---------- */
@@ -515,49 +571,35 @@ fn end_drag() {
     shared().events.push_back(Event::Click);
 }
 
-/* ---------- 工具 ---------- */
+/* ---------- 文件拖放 ---------- */
 
-/// 拖拽悬停：更新本地的 hover 头像下标；始终接受 Copy
-fn dragging_updated_body(sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-    let point = sender.draggingLocation();
-    let index = drop_hit(&point);
-    LOCAL.with(|cell| cell.borrow_mut().drag_hover = index);
-    NSDragOperation::Copy
+/// 从拖放的 pasteboard 读出本地文件路径（Finder / 截图缩略图等 file-url）。
+fn paths_from_drag(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<std::path::PathBuf> {
+    let board = sender.draggingPasteboard();
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    // SAFETY: 传入 NSURL 类数组、无 options，符合 AppKit 约定。
+    let Some(objects) = (unsafe { board.readObjectsForClasses_options(&classes, None) }) else {
+        return Vec::new();
+    };
+
+    objects
+        .iter()
+        .filter_map(|object| object.downcast::<NSURL>().ok())
+        .filter_map(|url| url.path().map(|p| p.to_string()))
+        .map(std::path::PathBuf::from)
+        .collect()
 }
 
-/// 拖放悬停头像 → 主线程渲染高亮。和 Windows 一样由窗口线程本地注入。
-/// 注意窗口内容用了 flipped 视图，AppKit 的 draggingLocation 以左上为原点，
-/// 换算前先把 y 翻回窗口左上坐标系。
-fn drop_hit(point: &NSPoint) -> Option<usize> {
+/// 拖放点落在环形第几个头像上（窗口本地逻辑点）。
+fn drag_hit(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Option<usize> {
     let state = shared();
     let ring = state.scene.ring.as_ref()?;
-    let scale = if state.scale > 0.0 { state.scale } else { 1.0 };
+    let location = sender.draggingLocation();
 
-    paint::avatar_hit(
-        ring.peers.len(),
-        point.x as f32 / scale,
-        point.y as f32 / scale,
-    )
-}
-
-/// 剪贴板里能当文件拖的对象类（NSURL）
-fn pasteboard_classes() -> Retained<NSArray<AnyClass>> {
-    use nsh_platform_macos::objc2::runtime::AnyClass;
-    use nsh_platform_macos::objc2_foundation::NSURL;
-
-    let class: &'static AnyClass = NSURL::class();
-    NSArray::from_slice(&[class])
-}
-
-/// 拖放松手时的文件路径，供 `poll()` 后注入事件
-pub fn take_drag_paths() -> Option<Vec<std::path::PathBuf>> {
-    DRAG_PATHS.with(|cell| cell.borrow_mut().take())
-}
-
-thread_local! {
-    /// `performDragOperation` 在 AppKit 回调里，`poll()` 从主线程取
-    static DRAG_PATHS: RefCell<Option<Vec<std::path::PathBuf>>> =
-        const { RefCell::new(None) };
+    // self.isFlipped()=true，draggingLocation 已是窗口左上原点的**逻辑点**；
+    // 环形布局（avatar_center）同样是逻辑点，不能再除 scale，否则 Retina 上命中全偏
+    let _ = state.scale;
+    paint::avatar_hit(ring.peers.len(), location.x as f32, location.y as f32)
 }
 
 fn window() -> Option<Retained<NSWindow>> {

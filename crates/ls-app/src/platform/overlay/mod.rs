@@ -17,8 +17,6 @@ use win as backend;
 mod mac;
 #[cfg(target_os = "macos")]
 use mac as backend;
-#[cfg(target_os = "macos")]
-pub use mac::take_drag_paths;
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod backend {
@@ -48,9 +46,7 @@ pub enum Event {
     PeerClicked(usize),
     /// 环形展开时点到了别处（桌面 / 别的窗口），应收起
     Dismiss,
-    /// 系统文件拖入宠物窗口：主线程展开环形并暂存路径
-    /// （构造在 `win` 后端；macOS 走 `performDragOperation` + `take_drag_paths`）
-    #[allow(dead_code)]
+    /// 系统文件拖入宠物窗口：主线程展开环形并暂存路径（两个后端都会发）
     DragFiles(Vec<std::path::PathBuf>),
     /// 拖拽离开了窗口：收起环形
     DragLeave,

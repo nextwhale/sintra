@@ -22,27 +22,6 @@ use crate::pet::Skin;
 /// 昵称上限（按字符算）
 pub const NAME_LIMIT: usize = 24;
 
-/// 从拖放对象数组里提取文件路径（macOS 拖放与单测共用）
-#[cfg(target_os = "macos")]
-pub fn drop_paths(
-    objects: &nsh_platform_macos::objc2_foundation::NSArray<
-        nsh_platform_macos::objc2::runtime::AnyObject,
-    >,
-) -> Vec<std::path::PathBuf> {
-    use nsh_platform_macos::objc2_foundation::NSURL;
-
-    objects
-        .to_vec()
-        .into_iter()
-        .filter_map(|object| object.downcast::<NSURL>().ok())
-        .filter(|url| url.isFileURL())
-        .filter_map(|url| {
-            let path = url.path()?;
-            Some(std::path::PathBuf::from(path.to_string()))
-        })
-        .collect()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     People,
@@ -1679,26 +1658,4 @@ mod tests {
         assert_eq!(filtered[0].id, "小李");
     }
 
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn drop_paths_reads_file_urls_only() {
-        use nsh_platform_macos::objc2::rc::Retained;
-        use nsh_platform_macos::objc2::runtime::AnyObject;
-        use nsh_platform_macos::objc2_foundation::{NSArray, NSString, NSURL};
-
-        let file_url = NSURL::fileURLWithPath(&NSString::from_str("/tmp/a.txt"));
-        // 第二个用普通 URL（不是 file scheme），验证 isFileURL 过滤
-        let web_url = NSURL::URLWithString(&NSString::from_str("https://example.com/x"))
-            .expect("https URL should parse");
-
-        // 读端拿的是 NSArray<AnyObject>，这里先包一层只读转发数组
-        let objects: Vec<&AnyObject> = [&file_url, &web_url]
-            .iter()
-            .map(|u| unsafe { std::mem::transmute::<&NSURL, &AnyObject>((*u).as_ref()) })
-            .collect();
-        let array = NSArray::from_slice(&objects);
-
-        let paths = drop_paths(&array);
-        assert_eq!(paths, vec![std::path::PathBuf::from("/tmp/a.txt")]);
-    }
 }

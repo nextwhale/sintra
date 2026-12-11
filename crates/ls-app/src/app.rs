@@ -511,12 +511,8 @@ fn pump(s: &Rc<State>) {
             Event::DragFiles(paths) => s.begin_file_drag(paths),
             Event::DragLeave => s.end_file_drag(),
             Event::FileDropped(index) => {
-                // macOS 的 AppKit 回调里已把路径暂存；Windows 走 DragFiles 暂存
-                #[cfg(target_os = "macos")]
-                let paths = crate::platform::overlay::take_drag_paths();
-                #[cfg(not(target_os = "macos"))]
-                let paths = None;
-                s.file_dropped_with(index, paths);
+                // 路径在 DragFiles 暂存（Windows 在拖动进入时、macOS 在按下时都一样）
+                s.file_dropped_with(index, None);
             }
         }
     }

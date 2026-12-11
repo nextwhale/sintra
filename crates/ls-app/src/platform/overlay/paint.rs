@@ -640,7 +640,7 @@ mod tests {
 
     #[test]
     fn drop_hit_maps_screen_point_to_avatar() {
-        // 与 mac.rs 的 drop_hit 同一套公式；state 是私有的，测试放这里
+        // 与 win.rs 的 drop_hit 同一套公式（屏幕物理点 → 逻辑点）；state 是私有的，测试放这里
         struct State {
             pos: (f32, f32),
             scale: f32,
