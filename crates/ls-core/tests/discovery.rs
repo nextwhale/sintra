@@ -24,8 +24,8 @@ fn wait_until(mut check: impl FnMut() -> bool, limit: Duration) -> bool {
 #[test]
 #[ignore]
 fn two_instances_see_each_other() {
-    let a = Discovery::start("test-a", "甲", "windows", 0, true).unwrap();
-    let b = Discovery::start("test-b", "乙", "mac", 0, true).unwrap();
+    let a = Discovery::start("test-a", "甲", "windows", 0, true, "", 0, Vec::new()).unwrap();
+    let b = Discovery::start("test-b", "乙", "mac", 0, true, "", 0, Vec::new()).unwrap();
 
     let seen = wait_until(
         || {
@@ -40,5 +40,34 @@ fn two_instances_see_each_other() {
         "8 秒内没互相发现：a={:?} b={:?}",
         a.peers(),
         b.peers()
+    );
+}
+
+/// 跨网段：A 勾选了对端所在的网段，单播扫描过去，对方回名片后互相可见。
+#[test]
+#[ignore]
+fn sweep_finds_peer_in_other_segment() {
+    let a = Discovery::start(
+        "sweep-a",
+        "甲",
+        "windows",
+        0,
+        true,
+        "",
+        0,
+        vec!["127.0.0.0/24".into()],
+    )
+    .unwrap();
+    let _b = Discovery::start("sweep-b", "乙", "linux", 0, true, "", 0, Vec::new()).unwrap();
+
+    let seen = wait_until(
+        || a.peers().iter().any(|peer| peer.id == "sweep-b"),
+        Duration::from_secs(8),
+    );
+
+    assert!(
+        seen,
+        "单播扫描 8 秒内没发现对端：a={:?}",
+        a.peers()
     );
 }

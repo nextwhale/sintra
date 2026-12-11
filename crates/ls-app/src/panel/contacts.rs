@@ -186,6 +186,7 @@ fn devices(s: &Rc<State>, t: &'static Tr, dark: bool) -> AnyElement {
 fn tile(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoElement {
     let name = peer.name.clone();
     let online = peer.online;
+    let ip = peer.ip.clone();
 
     view()
         .w(px(84.0))
@@ -193,7 +194,14 @@ fn tile(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoEle
         .items_center()
         .gap(px(6.0))
         .on_press(move || on_open())
-        .child(widgets::avatar(&name, 44.0, peer.online, dark, Some(peer.platform.kind())))
+        .child(widgets::avatar(
+            name.clone(),
+            peer.avatar,
+            44.0,
+            peer.online,
+            dark,
+            Some(peer.platform.kind()),
+        ))
         .child(
             text(ellipsize(&name))
                 .w(px(84.0))
@@ -208,11 +216,20 @@ fn tile(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoEle
                     }
                 }),
         )
+        .child(
+            text(ip)
+                .w(px(84.0))
+                .truncate()
+                .text_center()
+                .text_size(px(theme::FS_SMALL))
+                .text_color(|| theme::muted()),
+        )
 }
 
 fn row(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoElement {
     let name = peer.name.clone();
     let online = peer.online;
+    let ip = peer.ip.clone();
 
     view()
         .flex_row()
@@ -223,18 +240,39 @@ fn row(peer: &Device, dark: bool, on_open: impl Fn() + 'static) -> impl IntoElem
         .py(px(5.0))
         .rounded(px(theme::RADIUS_ITEM))
         .on_press(move || on_open())
-        .child(widgets::avatar(&name, 28.0, peer.online, dark, Some(peer.platform.kind())))
+        .child(widgets::avatar(
+            name.clone(),
+            peer.avatar,
+            28.0,
+            peer.online,
+            dark,
+            Some(peer.platform.kind()),
+        ))
         .child(
-            text(ellipsize(&name))
+            view()
+                .flex_col()
                 .flex_1()
-                .truncate()
-                .text_size(px(theme::FS_SMALL))
-                .text_color(move || {
-                    if online {
-                        theme::text_color(dark)
-                    } else {
-                        theme::muted()
-                    }
-                }),
+                .gap(px(1.0))
+                .child(
+                    text(ellipsize(&name))
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(move || {
+                            if online {
+                                theme::text_color(dark)
+                            } else {
+                                theme::muted()
+                            }
+                        }),
+                )
+                // IP 小字：与名字同宽（flex_1），IPv6 过长单行省略
+                .child(
+                    text(ip)
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(|| theme::muted()),
+                ),
         )
 }

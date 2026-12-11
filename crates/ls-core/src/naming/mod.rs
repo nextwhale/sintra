@@ -7,7 +7,7 @@ mod words;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::OnceLock;
 
 use if_addrs::IfAddr;
@@ -71,8 +71,7 @@ pub fn local_ipv4() -> Option<Ipv4Addr> {
     *CACHE.get_or_init(resolve_local_ipv4)
 }
 
-fn resolve_local_ipv4() -> Option<Ipv4Addr> {
-    let mut candidates: Vec<(String, Ipv4Addr)> = Vec::new();
+fn resolve_local_ipv4() -> Option<Ipv4Addr> {    let mut candidates: Vec<(String, Ipv4Addr)> = Vec::new();
 
     // 真实网卡优先：这才是手机和同一 Wi-Fi 下的其它机器能到的地址
     if let Ok(interfaces) = if_addrs::get_if_addrs() {
@@ -102,6 +101,38 @@ fn resolve_local_ipv4() -> Option<Ipv4Addr> {
     }
 
     pick_lan_ip(&candidates)
+}
+
+/// 本机 IPv6：全局单播（2000::/3）优先，退而求其次接受唯一本地地址（fc00::/7）；
+/// 回环、链路本地（fe80::/10）与虚拟网卡一律跳过；没有就返回 `None`。
+pub fn local_ipv6() -> Option<Ipv6Addr> {
+    static CACHE: OnceLock<Option<Ipv6Addr>> = OnceLock::new();
+
+    *CACHE.get_or_init(|| {
+        if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|interface| match interface.addr {
+                IfAddr::V6(ipv6) => Some((interface.name, ipv6.ip)),
+                IfAddr::V4(_) => None,
+            })
+            .filter(|(name, ip)| {
+                let first = ip.segments()[0];
+                let link_local = (first & 0xffc0) == 0xfe80;
+
+                !is_virtual_interface(name) && !ip.is_loopback() && !link_local
+            })
+            .min_by_key(|(name, ip)| {
+                let first = ip.segments()[0];
+
+                (
+                    u8::from(is_virtual_interface(name)),
+                    // 全局单播（2000::/3）排前面，其余（ULA 等）靠后
+                    u8::from((first & 0xe000) != 0x2000),
+                )
+            })
+            .map(|(_, ip)| ip)
+    })
 }
 
 /// 从候选地址里挑最像局域网的一个；实体网卡胜过虚拟网卡。

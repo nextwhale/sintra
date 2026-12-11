@@ -58,6 +58,10 @@ impl MainDb {
                name TEXT NOT NULL DEFAULT '',
                platform TEXT NOT NULL DEFAULT '',
                chat_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS chat_ttl (
+               peer_id TEXT PRIMARY KEY,
+               ttl_minutes INTEGER NOT NULL DEFAULT 0
              );",
         )?;
 
@@ -224,6 +228,36 @@ impl MainDb {
         }
 
         self.save_chats(&chats)
+    }
+
+    /* ---------- 阅后即焚时效 ---------- */
+
+    /// 每个联系人的阅后即焚时效（分钟）；0 = 关闭
+    pub fn load_ttls(&self) -> Vec<(String, i64)> {
+        let Ok(mut statement) = self
+            .conn
+            .prepare("SELECT peer_id, ttl_minutes FROM chat_ttl")
+        else {
+            return Vec::new();
+        };
+
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0)))
+        });
+
+        match rows {
+            Ok(rows) => rows.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn set_ttl(&self, peer_id: &str, ttl_minutes: u64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO chat_ttl (peer_id, ttl_minutes) VALUES (?1, ?2)",
+            params![peer_id, ttl_minutes as i64],
+        )?;
+
+        Ok(())
     }
 
     /* ---------- 旧版 JSON 导入 ---------- */

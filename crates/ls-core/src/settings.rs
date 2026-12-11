@@ -23,6 +23,12 @@ pub struct Settings {
     pub accept_trusted: bool,
     pub notify: bool,
     pub subnets: Vec<String>,
+    /// X25519 私钥（hex）：端到端加密的身份密钥，首次启动生成后不再变
+    pub crypto_sk: String,
+    /// X25519 公钥（hex）：随局域网广播分发
+    pub crypto_pk: String,
+    /// 内置头像编号（1..=20）；0 = 用昵称首字符当头像
+    pub avatar_id: u8,
 }
 
 impl Default for Settings {
@@ -45,6 +51,9 @@ impl Default for Settings {
             notify: true,
             // 阶段 3 填默认私有网段
             subnets: Vec::new(),
+            crypto_sk: String::new(),
+            crypto_pk: String::new(),
+            avatar_id: 0,
         }
     }
 }

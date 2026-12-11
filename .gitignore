@@ -1,7 +1,11 @@
 /target
+crates/*/target
 Cargo.lock
 *.pdb
 .DS_Store
 /screenshots
 
 .screenshots/
+
+# nshm（鸿蒙）打包链的生成物
+.nsh/

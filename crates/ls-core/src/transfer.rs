@@ -129,7 +129,16 @@ pub fn set_mirror(mirror: &PeerMirror, peers: Vec<MirrorPeer>) {
     }
 }
 
-/// 在 `port` 上收东西；`download_dir` 是文件落盘目录
+/// 本机 X25519 密钥对（hex）：传给 serve 后，/api/text 的 E2E 解密、
+/// /api/poll 对网页设备的加密下发、/m 页面注入宿主公钥都靠它
+#[derive(Debug, Clone)]
+pub struct CryptoKeys {
+    pub sk: String,
+    pub pk: String,
+}
+
+/// 在 `port` 上收东西；`download_dir` 是文件落盘目录。
+/// `keys` 是本机 X25519 密钥对：桌面 E2E 解密与网页设备加密下发都用它
 pub fn serve(
     inbox: Inbox,
     offers: Offers,
@@ -137,6 +146,7 @@ pub fn serve(
     mirror: PeerMirror,
     download_dir: PathBuf,
     port: u16,
+    keys: Option<CryptoKeys>,
 ) -> std::io::Result<Server> {
     let listener = TcpListener::bind(("0.0.0.0", port))?;
 
@@ -157,8 +167,11 @@ pub fn serve(
                         let web = web.clone();
                         let mirror = Arc::clone(&mirror);
                         let dir = download_dir.clone();
+                        let keys = keys.clone();
 
-                        std::thread::spawn(move || handle(stream, inbox, offers, web, mirror, dir));
+                        std::thread::spawn(move || {
+                            handle(stream, inbox, offers, web, mirror, dir, keys)
+                        });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(50));
@@ -178,6 +191,7 @@ fn handle(
     web: WebHub,
     mirror: PeerMirror,
     dir: PathBuf,
+    keys: Option<CryptoKeys>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -189,22 +203,34 @@ fn handle(
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/") => respond(&mut stream, 302, "text/plain; charset=utf-8", b"", Some("/m")),
         ("GET", "/m") => {
+            // 宿主公钥进页面：浏览器拿它做 X25519 协商，老页面没有这个变量走明文
+            let host_pk = keys.as_ref().map(|k| k.pk.as_str()).unwrap_or("");
+            let mut page = format!(r#"<script>window.__LS_HOST_PK="{host_pk}"</script>"#);
+
             // 页面初始文案是中文，语言先按 Accept-Language（浏览器网页语言列表）定，
             // 脚本里没有再退到 navigator.language
-            let mut page = match request
-                .header("accept-language")
-                .as_deref()
-                .and_then(page_lang)
-            {
-                Some(lang) => format!(r#"<script>window.__LS_LANG="{lang}"</script>"#),
-                None => String::new(),
-            };
+            if let Some(lang) = request.header("accept-language").as_deref().and_then(page_lang) {
+                page.push_str(&format!(r#"<script>window.__LS_LANG="{lang}"</script>"#));
+            }
+
             page.push_str(ls_web::INDEX);
 
             respond(&mut stream, 200, "text/html; charset=utf-8", page.as_bytes(), None);
         }
         ("POST", "/api/text") => {
-            let text = String::from_utf8_lossy(&request.body).trim().to_owned();
+            let mut text = String::from_utf8_lossy(&request.body).trim().to_owned();
+
+            // 端到端密文：用发送方公钥（查询参数 pk）+ 本机私钥解出；
+            // 解不开/缺材料保持原文，界面上不至于丢消息
+            if text.starts_with(crate::crypto::MARKER) {
+                if let (Some(keys), Some(pk)) = (keys.as_ref(), request.query("pk").as_deref()) {
+                    if let Some(key) = crate::crypto::shared_key(&keys.sk, pk) {
+                        if let Some(decrypted) = crate::crypto::open(&key, &text) {
+                            text = decrypted;
+                        }
+                    }
+                }
+            }
 
             if text.is_empty() {
                 respond(&mut stream, 400, "application/json", br#"{"ok":false}"#, None);
@@ -300,7 +326,7 @@ fn handle(
             br#"{"ok":true,"app":"local-sender"}"#,
             None,
         ),
-        // 网页设备注册/心跳：id 是浏览器指纹，device 是 mobile|pad
+        // 网页设备注册/心跳：id 是浏览器指纹，device 是 mobile|pad，pk 是浏览器 X25519 公钥
         ("POST", "/api/hello") => {
             let id = request.query("id").unwrap_or_default();
             let name = request
@@ -314,6 +340,7 @@ fn handle(
                 _ => "mobile".to_owned(),
             };
 
+            web.set_pk(&id, &request.query("pk").unwrap_or_default());
             web.register(WebPeer { id, name, device });
             respond(&mut stream, 200, "application/json", br#"{"ok":true}"#, None);
         }
@@ -340,14 +367,27 @@ fn handle(
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(0);
             let (next, msgs) = web.poll(&id, since);
+
+            // 浏览器注册过公钥 → 用协商密钥加密下发；老页面没有公钥，明文回退
+            let web_key = keys.as_ref().and_then(|k| {
+                web.pk_of(&id)
+                    .and_then(|pk| crate::crypto::shared_key(&k.sk, &pk))
+            });
+
             let list: Vec<String> = msgs
                 .iter()
                 .map(|msg| {
+                    let text = match web_key {
+                        Some(key) => crate::crypto::seal(&key, &msg.text)
+                            .unwrap_or_else(|| msg.text.clone()),
+                        None => msg.text.clone(),
+                    };
+
                     format!(
                         r#"{{"id":"{}","from":"{}","text":"{}"}}"#,
                         json_escape(&msg.id),
                         json_escape(&msg.from),
-                        json_escape(&msg.text)
+                        json_escape(&text)
                     )
                 })
                 .collect();
@@ -391,7 +431,20 @@ fn handle(
             let to = request.query("to").unwrap_or_default();
             let from = request.query("from").unwrap_or_else(|| "手机".to_owned());
             let from_id = request.query("id").unwrap_or_default();
-            let text = String::from_utf8_lossy(&request.body).trim().to_owned();
+            let mut text = String::from_utf8_lossy(&request.body).trim().to_owned();
+
+            // 浏览器密文：用它的公钥 + 本机私钥解出；老页面是明文
+            if text.starts_with(crate::crypto::MARKER) {
+                if let Some(keys) = keys.as_ref() {
+                    if let Some(pk) = web.pk_of(&from_id) {
+                        if let Some(key) = crate::crypto::shared_key(&keys.sk, &pk) {
+                            if let Some(decrypted) = crate::crypto::open(&key, &text) {
+                                text = decrypted;
+                            }
+                        }
+                    }
+                }
+            }
 
             if to.is_empty() || text.is_empty() {
                 respond(&mut stream, 400, "application/json", br#"{"ok":false}"#, None);
@@ -413,7 +466,7 @@ fn handle(
                 Some(peer) => {
                     let port = if peer.port == 0 { PORT } else { peer.port };
 
-                    send_text(&peer.ip, port, &from, &from_id, &text).is_ok()
+                    send_text(&peer.ip, port, &from, &from_id, &text, "").is_ok()
                 }
                 // 镜像里没有：多半是同一宿主上的另一台网页设备，直接暂存
                 None => {
@@ -715,11 +768,19 @@ pub fn send_text(
     from: &str,
     from_id: &str,
     text: &str,
+    pk: &str,
 ) -> std::io::Result<()> {
+    // pk 非空时随请求带上：接收端用它派生对称密钥解 LSE1: 密文
+    let pk_param = if pk.is_empty() {
+        String::new()
+    } else {
+        format!("&pk={}", percent_encode(pk))
+    };
     let request = format!(
-        "POST /api/text?from={}&id={} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST /api/text?from={}&id={}{} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         percent_encode(from),
         percent_encode(from_id),
+        pk_param,
         text.len(),
         text
     );
@@ -1060,6 +1121,7 @@ mod tests {
             mirror(),
             download.clone(),
             port,
+            None,
         )
         .unwrap();
 
@@ -1117,6 +1179,7 @@ mod tests {
             mirror(),
             dir.path().join("downloads"),
             port,
+            None,
         )
         .unwrap();
 
@@ -1179,6 +1242,7 @@ mod tests {
             mir,
             dir.path().join("downloads"),
             port,
+            None,
         )
         .unwrap();
 
@@ -1212,6 +1276,112 @@ mod tests {
         assert_eq!(page_lang("zh-CN,zh;q=0.9"), Some("zh"));
         assert_eq!(page_lang("zh-TW"), Some("zh"));
         assert_eq!(page_lang(""), None);
+    }
+
+    /// 端到端加密文字：发送方封密文带公钥，接收方用私钥解出明文
+    #[test]
+    fn encrypted_text_roundtrip() {
+        let port = free_port();
+        let inbox = inbox();
+        let dir = tempfile::tempdir().unwrap();
+        let (sk_sender, pk_sender) = crate::crypto::keypair();
+        let (sk_receiver, pk_receiver) = crate::crypto::keypair();
+        let _server = serve(
+            Arc::clone(&inbox),
+            offers(),
+            WebHub::new(),
+            mirror(),
+            dir.path().join("downloads"),
+            port,
+            Some(CryptoKeys {
+                sk: sk_receiver,
+                pk: pk_receiver.clone(),
+            }),
+        )
+        .unwrap();
+
+        // 发送方用自己的私钥 + 对方公钥派生密钥，封出密文
+        let key = crate::crypto::shared_key(&sk_sender, &pk_receiver).unwrap();
+        let sealed = crate::crypto::seal(&key, "悄悄话").unwrap();
+        send_text("127.0.0.1", port, "甲", "dev-a", &sealed, &pk_sender).unwrap();
+
+        for _ in 0..100 {
+            let items = inbox.lock().unwrap();
+
+            if !items.is_empty() {
+                assert_eq!(items[0].text, "悄悄话", "接收端要能解出明文");
+                return;
+            }
+
+            drop(items);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        panic!("加密消息没到达");
+    }
+
+    /// 网页链路加密：浏览器注册公钥后 poll 下发密文、relay 收密文解出明文
+    #[test]
+    fn web_leg_encrypts_for_browser() {
+        let port = free_port();
+        let dir = tempfile::tempdir().unwrap();
+        let (sk_host, pk_host) = crate::crypto::keypair();
+        let (sk_browser, pk_browser) = crate::crypto::keypair();
+        let hub = WebHub::new();
+        hub.set_pk("web-enc", &pk_browser);
+        hub.register(WebPeer {
+            id: "web-enc".into(),
+            name: "手机".into(),
+            device: "mobile".into(),
+        });
+        let _server = serve(
+            inbox(),
+            offers(),
+            hub.clone(),
+            mirror(),
+            dir.path().join("downloads"),
+            port,
+            Some(CryptoKeys {
+                sk: sk_host.clone(),
+                pk: pk_host.clone(),
+            }),
+        )
+        .unwrap();
+
+        let browser_key = crate::crypto::shared_key(&sk_browser, &pk_host).unwrap();
+
+        // 宿主暂存一条给浏览器：poll 下发应是密文，浏览器能解
+        hub.push("web-enc", "m-1", "电脑".into(), "机密".into());
+
+        let reply = exchange(
+            "127.0.0.1",
+            port,
+            b"GET /api/poll?id=web-enc&since=0 HTTP/1.1\r\nHost: x\r\n\r\n",
+        )
+        .unwrap();
+
+        assert!(reply.contains("LSE1:"), "下发应加密：{reply}");
+
+        let start = reply.find("LSE1:").unwrap();
+        let end = reply[start..].find('"').unwrap() + start;
+        let payload = &reply[start..end];
+
+        assert_eq!(crate::crypto::open(&browser_key, payload).as_deref(), Some("机密"));
+
+        // 浏览器发密文：宿主解出明文代转（镜像里没有 → 暂存给另一台网页设备）
+        let sealed = crate::crypto::seal(&browser_key, "回复").unwrap();
+        let relay = format!(
+            "POST /api/relay?to=web-other&from=%E6%89%8B%E6%9C%BA&id=web-enc HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sealed.len(),
+            sealed
+        );
+        let reply = exchange("127.0.0.1", port, relay.as_bytes()).unwrap();
+
+        assert!(reply.contains("\"ok\":true"));
+
+        let (_, msgs) = hub.poll("web-other", 0);
+
+        assert_eq!(msgs[0].text, "回复");
     }
 
     #[test]

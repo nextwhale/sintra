@@ -50,10 +50,16 @@ pub enum Page {
     People,
     Qr,
     Setup,
+    /// 我的名片：头像、在线状态、昵称、IPv4/IPv6
+    Profile,
     /// 和某个联系人的会话（发送文字/文件）
     Chat,
     /// 语言选择（设置页里点语言行进来）
     Lang,
+    /// 阅后即焚时效选择（聊天页右上角时钟点进来）
+    Ttl,
+    /// 连接网段多选（设置页里点网段行进来）
+    Subnets,
 }
 
 /// 出站消息的发送状态
@@ -89,6 +95,8 @@ pub struct ChatLine {
     pub file: Option<(String, std::path::PathBuf)>,
     /// 引用回复的是哪条消息
     pub reply: Option<ReplyRef>,
+    /// 被查看的 Unix 毫秒时刻；0 = 还没看过，阅后即焚从这里起算
+    pub viewed_at: i64,
 }
 
 /// 等网页设备取走的出站消息：后台线程轮询宿主 `/api/acked` 判断送达
@@ -134,10 +142,20 @@ pub struct State {
     pub contact_filter: Signal<String>,
     pub dark: Signal<bool>,
     pub name: Signal<String>,
+    /// 我的内置头像编号（0 = 昵称首字符）
+    pub avatar: Signal<u8>,
     pub peers: Signal<Vec<Device>>,
     pub favorites: Signal<Vec<ls_core::contacts::Contact>>,
     /// 发过消息的联系人（持久化）：离线时也要出现在列表里，压灰显示
     pub chat_contacts: Signal<Vec<ChatContact>>,
+    /// 每个联系人的阅后即焚时效（分钟）：0 = 关闭
+    pub ttls: Signal<HashMap<String, u64>>,
+    /// 连接网段：探测出的候选（设置页展示与勾选）
+    pub subnet_candidates: Signal<Vec<String>>,
+    /// 候选网段探测进行中
+    pub subnets_probing: Signal<bool>,
+    /// 探测线程的结果通道；500ms 轮询回填 signal
+    subnet_rx: RefCell<Option<std::sync::mpsc::Receiver<Vec<String>>>>,
     pub unread: Signal<u32>,
     /// 托盘图标明暗闪烁的相位（有未读/待确认文件时每 600ms 翻转）
     pub flash: Signal<bool>,
@@ -235,6 +253,17 @@ impl State {
             .and_then(MainDb::load_settings)
             .unwrap_or_default();
 
+        // 端到端加密密钥对：首次启动生成，之后一直用同一对
+        if settings.crypto_sk.is_empty() || settings.crypto_pk.is_empty() {
+            let (sk, pk) = ls_core::crypto::keypair();
+            settings.crypto_sk = sk;
+            settings.crypto_pk = pk;
+
+            if let Some(db) = main_db.as_ref() {
+                let _ = db.save_settings(&settings);
+            }
+        }
+
         // 收件目录标准化：~/Downloads/LightSend/received（两平台一致）。
         // 旧版默认是 下载目录/轻传 或 下载目录/LightSend（无 received 子目录），
         // 设置迁到新目录，旧目录里的散文件也搬过去；用户自定义过的目录不动
@@ -314,6 +343,15 @@ impl State {
             .as_ref()
             .map(MainDb::load_chats)
             .unwrap_or_default();
+        let ttls: HashMap<String, u64> = main_db
+            .as_ref()
+            .map(|db| {
+                db.load_ttls()
+                    .into_iter()
+                    .map(|(id, minutes)| (id, minutes.max(0) as u64))
+                    .collect()
+            })
+            .unwrap_or_default();
         let web_hub = WebHub::new();
 
         let skin = std::env::args()
@@ -326,6 +364,9 @@ impl State {
             platform_key(),
             ls_core::transfer::PORT,
             settings.accepting,
+            &settings.crypto_pk,
+            settings.avatar_id,
+            settings.subnets.clone(),
         )
         .map_err(|err| log::warn!("局域网发现没起来（{err}），联系人列表会是空的"))
         .ok();
@@ -341,6 +382,11 @@ impl State {
             peer_mirror.clone(),
             settings.download_dir.clone(),
             ls_core::transfer::PORT,
+            // 本机密钥对：桌面 E2E 解密 + 网页设备加密下发共用
+            (!settings.crypto_sk.is_empty()).then(|| ls_core::transfer::CryptoKeys {
+                sk: settings.crypto_sk.clone(),
+                pk: settings.crypto_pk.clone(),
+            }),
         )
         .map_err(|err| log::warn!("传输服务没起来（{err}），手机扫码会连不上"))
         .ok();
@@ -451,9 +497,14 @@ impl State {
             contact_filter: signal(String::new()),
             dark: signal(settings.dark),
             name: signal(settings.device_name.clone()),
+            avatar: signal(settings.avatar_id),
             peers: signal(Vec::new()),
             favorites: signal(favorites),
             chat_contacts: signal(chat_contacts),
+            ttls: signal(ttls),
+            subnet_candidates: signal(Vec::new()),
+            subnets_probing: signal(false),
+            subnet_rx: RefCell::new(None),
             unread: signal(0),
             flash: signal(false),
             pet: signal(settings.pet_enabled),
@@ -614,6 +665,7 @@ impl State {
                     status: LineStatus::Sent,
                     mid: String::new(),
                     reply: None,
+                    viewed_at: 0,
                 },
             );
 
@@ -697,6 +749,7 @@ impl State {
         self.reply.set(None);
         self.chat_len.set(0);
         self.show_lines(device_id);
+        self.mark_viewed(device_id);
         self.mark_inbox_seen();
     }
 
@@ -744,6 +797,8 @@ impl State {
             platform,
             ip: String::new(),
             port: 0,
+            pk: String::new(),
+            avatar: 0,
             trusted: false,
             online: false,
             seen_secs: 0,
@@ -789,6 +844,217 @@ impl State {
     /// 消息列表重建时登记每行的锚点，供引用块跳转
     pub fn register_line_ref(&self, id: u64, element: nsh_core::element::ElementRef) {
         self.line_refs.borrow_mut().insert(id, element);
+    }
+
+    /* ---------- 阅后即焚 ---------- */
+
+    /// 某个联系人的时效（分钟）；0 = 关闭
+    pub fn ttl_minutes(&self, peer_id: &str) -> u64 {
+        self.ttls
+            .get_untracked()
+            .get(peer_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// 设置时效：落盘 + 更新界面；选了时效立即结算一次（已看过的到点就删）
+    pub fn set_ttl(&self, peer_id: &str, minutes: u64) {
+        if peer_id.is_empty() {
+            return;
+        }
+
+        if let Some(db) = self.main_db.as_ref() {
+            if let Err(err) = db.set_ttl(peer_id, minutes) {
+                log::warn!("阅后即焚时效落盘失败：{err}");
+            }
+        }
+
+        let mut map = self.ttls.get_untracked();
+        map.insert(peer_id.to_owned(), minutes);
+        self.ttls.set(map);
+
+        if minutes > 0 {
+            self.sweep_burn();
+        }
+    }
+
+    /// 标记某联系人的消息「已被查看」：阅后即焚的计时起点
+    fn mark_viewed(&self, device_id: &str) {
+        let now = epoch_ms(std::time::Instant::now());
+        let mut ids = Vec::new();
+
+        {
+            let mut history = self.history.borrow_mut();
+
+            if let Some(lines) = history.get_mut(device_id) {
+                for line in lines.iter_mut() {
+                    if line.viewed_at == 0 {
+                        line.viewed_at = now;
+                        ids.push(line.id as i64);
+                    }
+                }
+            }
+        }
+
+        if !ids.is_empty() {
+            if let Some(db) = self.chats_db.as_ref() {
+                db.set_viewed(&ids, now);
+            }
+        }
+    }
+
+    /// 到点的销毁：把所有「已查看且超过时效」的消息从内存和库里删掉
+    pub fn sweep_burn(&self) {
+        let ttls = self.ttls.get_untracked();
+
+        if ttls.is_empty() {
+            return;
+        }
+
+        let now = epoch_ms(std::time::Instant::now());
+        let mut removed: Vec<i64> = Vec::new();
+        let mut changed: Vec<String> = Vec::new();
+
+        {
+            let mut history = self.history.borrow_mut();
+
+            for (peer, lines) in history.iter_mut() {
+                let Some(&ttl) = ttls.get(peer) else {
+                    continue;
+                };
+
+                if ttl == 0 {
+                    continue;
+                }
+
+                let cutoff = (ttl as i64).saturating_mul(60_000);
+                let mut kept = Vec::with_capacity(lines.len());
+                let before = removed.len();
+
+                for line in lines.drain(..) {
+                    if line.viewed_at > 0 && now >= line.viewed_at.saturating_add(cutoff) {
+                        removed.push(line.id as i64);
+                    } else {
+                        kept.push(line);
+                    }
+                }
+
+                // 这个联系人发生过删除才值得刷新界面
+                if removed.len() != before {
+                    changed.push(peer.clone());
+                }
+
+                *lines = kept;
+            }
+        }
+
+        if !removed.is_empty() {
+            if let Some(db) = self.chats_db.as_ref() {
+                db.delete(&removed);
+            }
+        }
+
+        if let Some(id) = self.active.get_untracked() {
+            if changed.iter().any(|peer| *peer == id) {
+                self.show_lines(&id);
+            }
+        }
+    }
+
+    /// 500ms 定时器入口：会话开着且面板可见 → 新消息也算「看过」；然后扫一遍销毁
+    pub fn burn_tick(&self) {
+        let Some(id) = self.active.get_untracked() else {
+            return;
+        };
+
+        let visible = self
+            .panel
+            .borrow()
+            .as_ref()
+            .and_then(|panel| panel.state().map(|state| state.visible))
+            .unwrap_or(false);
+
+        if visible {
+            self.mark_viewed(&id);
+        }
+
+        self.sweep_burn();
+    }
+
+    /* ---------- 连接网段 ---------- */
+
+    /// 本机网段：只读必选，广播+组播已覆盖，不进扫描名单
+    pub fn own_subnets(&self) -> Vec<String> {
+        ls_core::netscan::own_segments()
+    }
+
+    /// 已勾选的其他网段
+    pub fn selected_subnets(&self) -> Vec<String> {
+        self.settings.borrow().subnets.clone()
+    }
+
+    /// 探测候选网段（路由表 + 网关探测），结果经 500ms 轮询回填
+    pub fn probe_subnets(&self) {
+        if self.subnets_probing.get_untracked() {
+            return;
+        }
+
+        self.subnets_probing.set(true);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.subnet_rx.borrow_mut() = Some(rx);
+
+        std::thread::Builder::new()
+            .name("ls-probe".into())
+            .spawn(move || {
+                let own = ls_core::netscan::own_segments();
+                let _ = tx.send(ls_core::netscan::probe_segments(&own));
+            })
+            .ok();
+    }
+
+    /// 500ms 定时器里收探测结果
+    pub fn poll_subnets(&self) {
+        let Some(rx) = self.subnet_rx.borrow_mut().take() else {
+            return;
+        };
+
+        match rx.try_recv() {
+            Ok(list) => {
+                self.subnet_candidates.set(list);
+                self.subnets_probing.set(false);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // 探测还没完，通道放回去下一轮再收
+                *self.subnet_rx.borrow_mut() = Some(rx);
+            }
+            Err(_) => {
+                // 线程挂了也别卡住界面
+                self.subnets_probing.set(false);
+            }
+        }
+    }
+
+    /// 勾选/取消一个网段：落盘 + 扫描线程立即生效
+    pub fn toggle_subnet(&self, segment: &str) {
+        if ls_core::netscan::parse_subnet(segment).is_none() {
+            return;
+        }
+
+        let mut subnets = self.settings.borrow().subnets.clone();
+
+        if let Some(pos) = subnets.iter().position(|net| net == segment) {
+            subnets.remove(pos);
+        } else {
+            subnets.push(segment.to_owned());
+        }
+
+        self.settings.borrow_mut().subnets = subnets.clone();
+        self.dirty.set(true);
+
+        if let Some(discovery) = self.discovery.as_ref() {
+            discovery.set_extra_subnets(subnets);
+        }
     }
 
     /// 会话滚动容器的锚点：新消息进来时滚到底
@@ -840,6 +1106,7 @@ impl State {
             mid,
             file,
             reply: None,
+            viewed_at: 0,
         }
     }
 
@@ -991,10 +1258,26 @@ impl State {
         let ip = peer.ip.clone();
         let web = peer.platform.is_web();
         let web_id = peer.id.clone();
+        let peer_pk = peer.pk.clone();
         let from = self.name.get_untracked();
         let from_id = self.settings.borrow().device_id.clone();
         let text = text.to_owned();
         let mid = mid.to_owned();
+
+        // 端到端加密在主线程算好（thread 里不能借 self）：
+        // 桌面对桌面且对方有公钥 → 封 LSE1: 密文；网页设备/老版本保持明文
+        let payload = {
+            let sk = self.settings.borrow().crypto_sk.clone();
+
+            if file.is_none() && !web && !peer_pk.is_empty() && !sk.is_empty() {
+                ls_core::crypto::shared_key(&sk, &peer_pk)
+                    .and_then(|key| ls_core::crypto::seal(&key, &text))
+                    .unwrap_or_else(|| text.clone())
+            } else {
+                text.clone()
+            }
+        };
+
         let results = self.send_results.clone();
         let pending = self.pending_acks.clone();
 
@@ -1065,12 +1348,14 @@ impl State {
                         return;
                     }
 
-                    let status = match ls_core::transfer::send_text(&ip, port, &from, &from_id, &text)
-                    {
-                        Ok(()) => LineStatus::Sent,
-                        Err(err) => {
-                            log::warn!("发给 {ip}:{port} 失败：{err}");
-                            LineStatus::Failed
+                    let status = {
+                        match ls_core::transfer::send_text(&ip, port, &from, &from_id, &payload, &peer_pk)
+                        {
+                            Ok(()) => LineStatus::Sent,
+                            Err(err) => {
+                                log::warn!("发给 {ip}:{port} 失败：{err}");
+                                LineStatus::Failed
+                            }
                         }
                     };
                     done(status);
@@ -1175,6 +1460,7 @@ impl State {
                 .map(|(_, path)| path.to_string_lossy().to_string()),
             reply_id: line.reply.as_ref().map(|reply| reply.id as i64),
             reply_text: line.reply.as_ref().map(|reply| reply.text.clone()),
+            viewed_at: line.viewed_at,
         };
 
         if let Err(err) = db.insert(&stored) {
@@ -1241,6 +1527,8 @@ impl State {
                 platform: Platform::from_key(&chat.platform),
                 ip: String::new(),
                 port: 0,
+                pk: String::new(),
+                avatar: 0,
                 trusted: false,
                 online: false,
                 seen_secs: 0,
@@ -1394,6 +1682,43 @@ impl State {
         ls_core::naming::generate(self.lang.get_untracked(), &device_id, ip)
     }
 
+    /// 换头像：编号随下一轮广播出去，0 = 回到首字符头像
+    pub fn set_avatar(&self, id: u8) {
+        let id = id.min(crate::avatar::COUNT);
+
+        self.avatar.set(id);
+        self.settings.borrow_mut().avatar_id = id;
+        self.dirty.set(true);
+
+        if let Some(discovery) = self.discovery.as_ref() {
+            discovery.set_avatar(id);
+        }
+    }
+
+    /// 某个联系人的头像编号；查不到（手机/网页设备）按首字符兜底
+    pub fn avatar_of(&self, peer_id: &str) -> u8 {
+        if peer_id == "phone" {
+            return 0;
+        }
+
+        self.peers
+            .get_untracked()
+            .iter()
+            .find(|peer| peer.id == peer_id)
+            .map(|peer| peer.avatar)
+            .unwrap_or(0)
+    }
+
+    /// 本机局域网 IPv4；取不到就空串（资料页显示「—」）
+    pub fn my_ipv4(&self) -> String {
+        ls_core::naming::local_ipv4().map(|ip| ip.to_string()).unwrap_or_default()
+    }
+
+    /// 本机 IPv6；取不到就空串
+    pub fn my_ipv6(&self) -> String {
+        ls_core::naming::local_ipv6().map(|ip| ip.to_string()).unwrap_or_default()
+    }
+
     pub fn set_dark(&self, dark: bool) {
         self.dark.set(dark);
         self.settings.borrow_mut().dark = dark;
@@ -1527,6 +1852,8 @@ impl State {
                 platform,
                 ip: String::new(),
                 port: 0,
+                pk: String::new(),
+                avatar: 0,
                 trusted: true,
                 online: false,
                 seen_secs: 0,
@@ -1549,6 +1876,8 @@ impl State {
                 platform: Platform::from_key(&chat.platform),
                 ip: String::new(),
                 port: 0,
+                pk: String::new(),
+                avatar: 0,
                 trusted: false,
                 online: false,
                 seen_secs: 0,
@@ -1584,7 +1913,11 @@ pub fn state() -> Rc<State> {
 fn same_peers(old: &[Device], new: &[Device]) -> bool {
     old.len() == new.len()
         && old.iter().zip(new).all(|(old, new)| {
-            old.id == new.id && old.name == new.name && old.ip == new.ip && old.online == new.online
+            old.id == new.id
+                && old.name == new.name
+                && old.ip == new.ip
+                && old.online == new.online
+                && old.pk == new.pk
         })
 }
 
@@ -1794,6 +2127,7 @@ fn load_history(rows: Vec<StoredMessage>) -> (HashMap<String, Vec<ChatLine>>, u6
                     }),
                     _ => None,
                 },
+                viewed_at: row.viewed_at,
             });
     }
 
@@ -1814,6 +2148,8 @@ mod tests {
             platform: Platform::Windows,
             ip: String::new(),
             port: 0,
+            pk: String::new(),
+            avatar: 0,
             trusted: false,
             online,
             seen_secs: 0,
@@ -1844,6 +2180,7 @@ mod tests {
                 mid: String::new(),
                 file: None,
                 reply: None,
+                viewed_at: 0,
             }],
         );
         history.insert(
@@ -1857,6 +2194,7 @@ mod tests {
                 mid: String::new(),
                 file: None,
                 reply: None,
+                viewed_at: 0,
             }],
         );
 
@@ -1883,6 +2221,7 @@ mod tests {
                 mid: String::new(),
                 file: None,
                 reply: None,
+                viewed_at: 0,
             }],
         );
 
