@@ -116,6 +116,8 @@ pub fn Root() -> impl IntoElement {
             peers.refresh_inbox();
             peers.refresh_offers();
             peers.sync_send_results();
+            peers.burn_tick();
+            peers.poll_subnets();
             sync_offer_window(&peers);
         });
 

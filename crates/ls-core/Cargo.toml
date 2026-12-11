@@ -16,6 +16,12 @@ if-addrs = "0.15"
 log = "0.4"
 sys-locale = "0.3"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+# 端到端加密（X25519 协商）与落盘加密（AES-256-GCM）
+aes-gcm = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
 
 [dev-dependencies]
 tempfile = "3"

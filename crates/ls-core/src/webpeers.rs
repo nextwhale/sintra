@@ -31,6 +31,8 @@ struct Inner {
     boxes: HashMap<String, (u64, Vec<Pushed>)>,
     /// web id → 手机已经取走的最大序号，发送端拿它判断是否送达
     acked: HashMap<String, u64>,
+    /// web id → 浏览器的 X25519 公钥（hex）：收发文字用它做端到端加密；老页面没有
+    pks: HashMap<String, String>,
 }
 
 /// 克隆便宜：内部是 Arc
@@ -67,6 +69,26 @@ impl WebHub {
             .filter(|(_, at)| at.elapsed() <= ALIVE)
             .map(|(peer, _)| peer.clone())
             .collect()
+    }
+
+    /// 浏览器注册/刷新它的 X25519 公钥（hex）；空值不收
+    pub fn set_pk(&self, id: &str, pk: &str) {
+        if id.is_empty() || pk.is_empty() {
+            return;
+        }
+
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.pks.insert(id.to_owned(), pk.to_owned());
+        }
+    }
+
+    /// 某台网页设备的公钥：poll 下发/relay 收文时用它派生对称密钥
+    pub fn pk_of(&self, id: &str) -> Option<String> {
+        let Ok(inner) = self.inner.lock() else {
+            return None;
+        };
+
+        inner.pks.get(id).cloned()
     }
 
     /// 替某台网页设备暂存一条消息，返回分配的序号；`mid` 是发送端的消息 id，可为空

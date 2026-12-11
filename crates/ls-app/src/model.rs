@@ -76,6 +76,10 @@ pub struct Device {
     pub ip: String,
     /// 对方收文件的端口（0 表示老版本，按默认端口发）
     pub port: u16,
+    /// 对方的 X25519 公钥（hex）；老版本/网页设备为空，空则明文发送
+    pub pk: String,
+    /// 内置头像编号（1..=20）；0 = 按名字首字符渲染
+    pub avatar: u8,
     /// 是否已在信任列表（信任后自动接收）
     pub trusted: bool,
     pub online: bool,
@@ -91,6 +95,8 @@ impl From<NetPeer> for Device {
             platform: Platform::from_key(&peer.platform),
             ip: peer.ip,
             port: peer.port,
+            pk: peer.pk,
+            avatar: peer.avatar,
             trusted: false,
             online: peer.online,
             seen_secs: peer.seen_secs,

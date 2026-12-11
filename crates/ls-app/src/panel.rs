@@ -212,8 +212,15 @@ fn body(s: Rc<State>) -> impl IntoElement {
         Page::People => people(s, t, dark).into_element(),
         Page::Qr => qr(dark).into_element(),
         Page::Setup => setup(s, t, dark).into_element(),
+        Page::Profile => profile(s, dark).into_element(),
         Page::Chat => chat(s, t, dark).into_element(),
         Page::Lang => lang_page(s, dark).into_element(),
+        Page::Ttl => ttl_page(s, dark).into_element(),
+        Page::Subnets => {
+            // 每次进页都探测一遍候选；进行中不重复起线程
+            s.probe_subnets();
+            subnets_page(s, dark).into_element()
+        }
     }
 }
 
@@ -227,6 +234,8 @@ fn header(s: Rc<State>) -> impl IntoElement {
     let tab = s.tab.get();
     let scan = s.clone();
     let setup = s.clone();
+    let profile = s.clone();
+    let avatar_state = s.clone();
     let messages_state = s.clone();
     let contacts_state = s.clone();
 
@@ -236,10 +245,22 @@ fn header(s: Rc<State>) -> impl IntoElement {
         .gap(px(6.0))
         // 面板钉在托盘处，不允许拖动
         .window_drag(false)
+        // 我的头像：点开我的名片页（应用名不在主界面常驻）
         .child(
-            text(t.app_name)
-                .text_size(px(15.0))
-                .text_color(move || theme::text_color(dark)),
+            view()
+                .on_press(move || profile.page.set(Page::Profile))
+                .child(dynamic(move || {
+                    let name = avatar_state.name.get_untracked();
+
+                    widgets::avatar(
+                        name,
+                        avatar_state.avatar.get_untracked(),
+                        26.0,
+                        true,
+                        dark,
+                        None,
+                    )
+                })),
         )
         .child(
             view()
@@ -345,9 +366,11 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
         .map(|peer| peer.id.clone())
         .unwrap_or_default();
     let favorite = s.is_favorite(&peer_id);
+    let ttl_on = s.ttl_minutes(&peer_id) > 0;
 
     let back_state = s.clone();
     let fav_state = s.clone();
+    let ttl_state = s.clone();
     let fav_id = peer_id;
     let fav_name = name.clone();
     let file_state = s.clone();
@@ -382,7 +405,11 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                         .on_press(move || back_state.close_chat()),
                 )
                 .child(widgets::avatar(
-                    &name,
+                    name.clone(),
+                    peer
+                        .as_ref()
+                        .map(|peer| peer.avatar)
+                        .unwrap_or_default(),
                     26.0,
                     online,
                     dark,
@@ -413,6 +440,21 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                             },
                         ))
                         .on_press(move || fav_state.toggle_favorite(&fav_id, &fav_name)),
+                )
+                // 阅后即焚时效：开启时时钟点亮品牌色，点开独立时效页
+                .child(
+                    view()
+                        .p(px(4.0))
+                        .child(icons::icon(
+                            Icon::Clock,
+                            18.0,
+                            if ttl_on {
+                                theme::brand()
+                            } else {
+                                theme::muted()
+                            },
+                        ))
+                        .on_press(move || ttl_state.page.set(Page::Ttl)),
                 ),
         )
         .child(
@@ -585,6 +627,8 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
         .unwrap_or_default();
     let peer_online = peer.as_ref().map(|peer| peer.online).unwrap_or(false);
     let self_name = s.name.get_untracked();
+    let self_avatar = s.avatar.get_untracked();
+    let peer_avatar = peer.as_ref().map(|peer| peer.avatar).unwrap_or(0);
 
     let mut column = view().flex_col().gap(px(10.0)).w_full();
     let mut prev: Option<std::time::Instant> = None;
@@ -748,9 +792,9 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
         };
 
         let avatar = if outgoing {
-            widgets::avatar(&self_name, 30.0, true, dark, None)
+            widgets::avatar(self_name.clone(), self_avatar, 30.0, true, dark, None)
         } else {
-            widgets::avatar(&peer_name, 30.0, peer_online, dark, None)
+            widgets::avatar(peer_name.clone(), peer_avatar, 30.0, peer_online, dark, None)
         };
 
         let row = if outgoing {
@@ -1057,48 +1101,206 @@ fn qr(dark: bool) -> impl IntoElement {
         )
 }
 
+/* ---------- 我的名片 ---------- */
+
+/// 我的名片：大头像 + 头像选择、在线状态（只读）、昵称（从设置页移入）、IPv4/IPv6。
+fn profile(s: Rc<State>, dark: bool) -> impl IntoElement {
+    let t = tr(s.lang.get());
+    let back = s.clone();
+    let name = s.name_text();
+    let auto = s.auto_name();
+    let ipv4 = s.my_ipv4();
+    let ipv6 = s.my_ipv6();
+    let name_change = s.clone();
+    let name_submit = s.clone();
+
+    // 头像选择：0 号（首字符）排最前，后面是 20 枚内置脸谱
+    let mut picker = view().flex_row().flex_wrap().gap(px(8.0)).w_full();
+
+    for id in 0..=crate::avatar::COUNT {
+        picker = picker.child(avatar_choice(&s, id, dark));
+    }
+
+    view()
+        .flex_col()
+        .gap(px(8.0))
+        .flex_1()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .window_drag(false)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(3.0))
+                        .child(icons::icon(Icon::Back, 14.0, theme::muted()))
+                        .child(
+                            text("返回")
+                                .text_size(px(theme::FS_SMALL))
+                                .text_color(|| theme::muted()),
+                        )
+                        .on_press(move || back.page.set(Page::People)),
+                )
+                .child(
+                    text("我的名片")
+                        .flex_1()
+                        .text_size(px(theme::FS_SMALL + 1.0))
+                        .text_color(move || theme::text_color(dark)),
+                ),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .child(
+                    view()
+                        .flex_col()
+                        .gap(px(theme::GAP))
+                        .child(
+                            dynamic(move || {
+                                let name = s.name.get_untracked();
+
+                                widgets::avatar(
+                                    name,
+                                    s.avatar.get_untracked(),
+                                    64.0,
+                                    true,
+                                    dark,
+                                    None,
+                                )
+                            }),
+                        ),
+                )
+                .child(widgets::section("在线状态"))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(theme::RADIUS_ITEM))
+                        .bg(move || theme::surface(dark))
+                        .border(px(1.0))
+                        .border_color(move || theme::line(dark))
+                        .child(
+                            view()
+                                .w(px(8.0))
+                                .h(px(8.0))
+                                .rounded(px(4.0))
+                                .bg(|| theme::success()),
+                        )
+                        .child(
+                            text(t.status_online)
+                                .flex_1()
+                                .text_size(px(theme::FS_SMALL))
+                                .text_color(move || theme::text_color(dark)),
+                        ),
+                )
+                .child(widgets::section(t.setup_name))
+                .child(
+                    input()
+                        .default_value(name)
+                        .placeholder(auto)
+                        .max_length(crate::state::NAME_LIMIT as u32)
+                        .text_size(px(13.0))
+                        .text_color(move || theme::text_color(dark))
+                        .on_change(move |value: &str| name_change.stage_name(value))
+                        .on_submit(move |value: &str| {
+                            name_submit.stage_name(value);
+                            name_submit.commit_name();
+                        })
+                        .w_full()
+                        .p(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(move || theme::surface(dark))
+                        .border(px(1.0))
+                        .border_color(move || theme::line(dark))
+                        .window_drag(false),
+                )
+                .child(
+                    text(t.rename_too_long)
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(|| theme::muted()),
+                )
+                .child(widgets::section("头像"))
+                .child(picker)
+                .child(widgets::section("本机地址"))
+                .child(info_row("IPv4", ipv4, dark))
+                .child(info_row("IPv6", ipv6, dark)),
+        )
+}
+
+/// 头像选择里的一格：当前选中的描品牌色边
+fn avatar_choice(s: &Rc<State>, id: u8, dark: bool) -> impl IntoElement {
+    let active = s.avatar.get_untracked() == id;
+    let name = s.name.get_untracked();
+    let pick = s.clone();
+
+    view()
+        .w(px(44.0))
+        .h(px(44.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(22.0))
+        .border(px(if active { 2.0 } else { 1.0 }))
+        .border_color(if active {
+            theme::brand()
+        } else {
+            theme::line(dark)
+        })
+        .on_press(move || pick.set_avatar(id))
+        .child(widgets::avatar(name, id, 34.0, true, dark, None))
+}
+
+/// 名片页的一行信息：左标签右值；值为空显示「—」
+fn info_row(label: &'static str, value: String, dark: bool) -> impl IntoElement {
+    let shown = if value.is_empty() {
+        "—".to_owned()
+    } else {
+        value
+    };
+
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .w_full()
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded(px(theme::RADIUS_ITEM))
+        .bg(move || theme::surface(dark))
+        .border(px(1.0))
+        .border_color(move || theme::line(dark))
+        .child(
+            text(label)
+                .text_size(px(theme::FS_SMALL))
+                .text_color(|| theme::muted()),
+        )
+        .child(
+            text(shown)
+                .flex_1()
+                .truncate()
+                .text_size(px(theme::FS_SMALL))
+                .text_color(move || theme::text_color(dark)),
+        )
+}
+
 /* ---------- 设置 ---------- */
 
 fn setup(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
-    // 不直接读 `name` 信号：输入框由自己持有文本，逐字输入不重建
-    let name = s.name_text();
-    let auto = s.auto_name();
+    // 昵称编辑移到了「我的名片」页；这里只剩外观与接收开关
     let pet = s.pet.get();
 
-    let name_change = s.clone();
-    let name_submit = s.clone();
     let dark_toggle = s.clone();
     let pet_toggle = s.clone();
 
     let mut column = view()
         .flex_col()
         .gap(px(theme::GAP))
-        .child(widgets::section(t.setup_name))
-        .child(
-            input()
-                .default_value(name)
-                .placeholder(auto)
-                .max_length(crate::state::NAME_LIMIT as u32)
-                .text_size(px(13.0))
-                .text_color(move || theme::text_color(dark))
-                .on_change(move |value: &str| name_change.stage_name(value))
-                .on_submit(move |value: &str| {
-                    name_submit.stage_name(value);
-                    name_submit.commit_name();
-                })
-                .w_full()
-                .p(px(9.0))
-                .rounded(px(8.0))
-                .bg(move || theme::surface(dark))
-                .border(px(1.0))
-                .border_color(move || theme::line(dark))
-                .window_drag(false),
-        )
-        .child(
-            text(t.rename_too_long)
-                .text_size(px(theme::FS_SMALL))
-                .text_color(|| theme::muted()),
-        )
         .child(widgets::section(t.setup_dark))
         .child(widgets::switch(dark, dark, move || {
             let next = !dark_toggle.dark.get();
@@ -1121,7 +1323,9 @@ fn setup(s: Rc<State>, t: &'static Tr, dark: bool) -> impl IntoElement {
 
     column = column
         .child(widgets::section(t.setup_language_debug))
-        .child(lang_trigger(s.clone()));
+        .child(lang_trigger(s.clone()))
+        .child(widgets::section("连接网段"))
+        .child(subnets_trigger(s.clone()));
 
     scroll().flex_1().child(column)
 }
@@ -1148,6 +1352,40 @@ fn lang_trigger(s: Rc<State>) -> impl IntoElement {
                 .flex_1()
                 .text_size(px(theme::FS_SMALL))
                 .text_color(move || theme::text_color(dark)),
+        )
+        .child(
+            text("▾")
+                .text_size(px(theme::FS_SMALL))
+                .text_color(|| theme::muted()),
+        )
+}
+
+/// 连接网段行：显示已勾选数量，点开进入网段多选页
+fn subnets_trigger(s: Rc<State>) -> impl IntoElement {
+    let dark = s.dark.get();
+    let extra = s.selected_subnets().len();
+
+    view()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded(px(theme::RADIUS_ITEM))
+        .bg(move || theme::surface(dark))
+        .border(px(1.0))
+        .border_color(move || theme::line(dark))
+        .window_drag(false)
+        .on_press(move || s.page.set(Page::Subnets))
+        .child(
+            text(if extra > 0 {
+                format!("本机 + {extra} 个网段")
+            } else {
+                "仅本机网段".to_owned()
+            })
+            .flex_1()
+            .text_size(px(theme::FS_SMALL))
+            .text_color(move || theme::text_color(dark)),
         )
         .child(
             text("▾")
@@ -1244,6 +1482,249 @@ fn lang_page(s: Rc<State>, dark: bool) -> impl IntoElement {
                 .bg(move || theme::surface(dark))
                 .p(px(6.0))
                 .child(list),
+        )
+}
+
+/// 时效选择：独立一页，列表项不会挤出可视区（行内下拉在面板末尾会溢出）
+fn ttl_page(s: Rc<State>, dark: bool) -> impl IntoElement {
+    let peer_id = s.active.get_untracked().unwrap_or_default();
+    let current = s.ttl_minutes(&peer_id);
+    let back = s.clone();
+
+    /// 关闭 + 各档时效（分钟）
+    const OPTIONS: [(u64, &str); 7] = [
+        (0, "关闭"),
+        (30, "30 分钟"),
+        (60, "1 小时"),
+        (180, "3 小时"),
+        (360, "6 小时"),
+        (720, "12 小时"),
+        (1440, "24 小时"),
+    ];
+
+    let mut list = view().flex_col().gap(px(2.0)).w_full();
+
+    for (minutes, label) in OPTIONS {
+        let pick = s.clone();
+        let peer = peer_id.clone();
+        let active = minutes == current;
+
+        list = list.child(
+            view()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .window_drag(false)
+                .bg(move || {
+                    if active {
+                        theme::brand().alpha(0.16)
+                    } else {
+                        theme::clear()
+                    }
+                })
+                .on_press(move || {
+                    pick.set_ttl(&peer, minutes);
+                    pick.page.set(Page::Chat);
+                })
+                .child(
+                    text(label)
+                        .flex_1()
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(move || {
+                            if active {
+                                theme::brand()
+                            } else {
+                                theme::text_color(dark)
+                            }
+                        }),
+                )
+                .child(
+                    text(if active { "✓" } else { "" })
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(|| theme::brand()),
+                ),
+        );
+    }
+
+    view()
+        .flex_col()
+        .gap(px(8.0))
+        .flex_1()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .window_drag(false)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(3.0))
+                        .child(icons::icon(Icon::Back, 14.0, theme::muted()))
+                        .child(
+                            text("返回")
+                                .text_size(px(theme::FS_SMALL))
+                                .text_color(|| theme::muted()),
+                        )
+                        .on_press(move || back.page.set(Page::Chat)),
+                )
+                .child(
+                    text("消息时效")
+                        .flex_1()
+                        .text_size(px(theme::FS_SMALL + 1.0))
+                        .text_color(move || theme::text_color(dark)),
+                ),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .rounded(px(theme::RADIUS_ITEM))
+                .bg(move || theme::surface(dark))
+                .p(px(6.0))
+                .child(list),
+        )
+        .child(
+            text(if current > 0 {
+                "开启后，看过这条会话里的消息，到点即自动删除"
+            } else {
+                "关闭状态：消息一直保存在本机"
+            })
+            .text_size(px(theme::FS_SMALL - 1.0))
+            .text_color(|| theme::muted()),
+        )
+}
+
+/// 连接网段多选页：本机网段只读必选，其余候选勾选后周期性单播扫描。
+/// 独立一页（同 lang_page 的理由：行内控件会挤出面板可视区）。
+fn subnets_page(s: Rc<State>, dark: bool) -> impl IntoElement {
+    let back = s.clone();
+    let probing = s.subnets_probing.get_untracked();
+    let own = s.own_subnets();
+    let candidates = s.subnet_candidates.get_untracked();
+    let selected: std::collections::HashSet<String> = s.selected_subnets().into_iter().collect();
+
+    let mut list = view().flex_col().gap(px(2.0)).w_full();
+
+    // 本机网段：置顶、必选、不可点
+    for net in &own {
+        list = list.child(
+            view()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .bg(move || theme::brand().alpha(0.16))
+                .child(
+                    text(net.clone())
+                        .flex_1()
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(move || theme::brand()),
+                )
+                .child(
+                    text("✓")
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(|| theme::brand()),
+                ),
+        );
+    }
+
+    // 候选网段：点按勾选/取消
+    for net in &candidates {
+        let pick = s.clone();
+        let net_owned = net.clone();
+        let active = selected.contains(net);
+
+        list = list.child(
+            view()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .window_drag(false)
+                .bg(move || {
+                    if active {
+                        theme::brand().alpha(0.16)
+                    } else {
+                        theme::clear()
+                    }
+                })
+                .on_press(move || pick.toggle_subnet(&net_owned))
+                .child(
+                    text(net.clone())
+                        .flex_1()
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(move || {
+                            if active {
+                                theme::brand()
+                            } else {
+                                theme::text_color(dark)
+                            }
+                        }),
+                )
+                .child(
+                    text(if active { "✓" } else { "" })
+                        .text_size(px(theme::FS_SMALL))
+                        .text_color(|| theme::brand()),
+                ),
+        );
+    }
+
+    view()
+        .flex_col()
+        .gap(px(8.0))
+        .flex_1()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .window_drag(false)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(3.0))
+                        .child(icons::icon(Icon::Back, 14.0, theme::muted()))
+                        .child(
+                            text("返回")
+                                .text_size(px(theme::FS_SMALL))
+                                .text_color(|| theme::muted()),
+                        )
+                        .on_press(move || back.page.set(Page::Setup)),
+                )
+                .child(
+                    text("连接网段")
+                        .flex_1()
+                        .text_size(px(theme::FS_SMALL + 1.0))
+                        .text_color(move || theme::text_color(dark)),
+                ),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .rounded(px(theme::RADIUS_ITEM))
+                .bg(move || theme::surface(dark))
+                .p(px(6.0))
+                .child(list),
+        )
+        .child(
+            text(if probing {
+                "正在探测路由表与常见网段…"
+            } else if candidates.is_empty() {
+                "没发现其他网段；路由表里有 docker/VPN/跨网段路由会出现在这里"
+            } else {
+                "勾选后周期性向该网段单播探测，对方无需与本机同网段广播可达"
+            })
+            .text_size(px(theme::FS_SMALL - 1.0))
+            .text_color(|| theme::muted()),
         )
 }
 

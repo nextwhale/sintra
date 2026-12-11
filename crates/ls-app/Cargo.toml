@@ -9,6 +9,11 @@ license.workspace = true
 name = "local-sender-nsh"
 path = "src/main.rs"
 
+# 鸿蒙（nshm 打包链）入口：lib crate 暴露 `#[native_module]` 与根组件，
+# 内容整体 `#![cfg(target_env = "ohos")]`，桌面端编出来是空库。
+[lib]
+path = "src/lib.rs"
+
 [dependencies]
 ls-core = { path = "../ls-core" }
 env_logger = "0.11"

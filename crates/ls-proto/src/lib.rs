@@ -36,9 +36,21 @@ pub enum Message {
         /// 我代播的网页设备；老版本没有这个字段，serde 默认空
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         web: Vec<WebPeer>,
+        /// X25519 公钥（hex）：端到端加密的密钥协商；老版本没有，serde 默认空
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pk: String,
+        /// 内置头像编号（1..=20）；0 = 未设置，对方按名字首字符画头像。
+        /// 老版本没有这个字段，serde 默认 0
+        #[serde(default, skip_serializing_if = "is_zero")]
+        avatar: u8,
     },
     /// 先走了，别等超时
     Bye { version: u16, id: String },
+}
+
+/// `skip_serializing_if` 用的 0 值判断
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 impl Message {
@@ -51,6 +63,8 @@ impl Message {
             port,
             accepting,
             web: Vec::new(),
+            pk: String::new(),
+            avatar: 0,
         }
     }
 
@@ -70,6 +84,24 @@ impl Message {
         }
 
         message
+    }
+
+    /// 带公钥：端到端加密的密钥协商材料
+    pub fn with_pk(mut self, pk: &str) -> Self {
+        if let Self::Announce { pk: slot, .. } = &mut self {
+            *slot = pk.to_owned();
+        }
+
+        self
+    }
+
+    /// 带内置头像编号：对方按编号渲染同样的头像
+    pub fn with_avatar(mut self, avatar: u8) -> Self {
+        if let Self::Announce { avatar: slot, .. } = &mut self {
+            *slot = avatar;
+        }
+
+        self
     }
 
     pub fn bye(id: &str) -> Self {
@@ -139,6 +171,37 @@ mod tests {
     }
 
     #[test]
+    fn avatar_travels_with_announce_and_defaults_zero() {
+        let with = Message::from_bytes(
+            &Message::announce("a", "甲", "windows", 0, true)
+                .with_avatar(7)
+                .to_bytes(),
+        )
+        .unwrap();
+
+        match with {
+            Message::Announce { avatar, .. } => assert_eq!(avatar, 7),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // 旧版广播没有 avatar 字段也能解析，按首字符头像兜底
+        let old = Message::from_bytes(
+            r#"{"kind":"announce","version":1,"id":"x","name":"旧版","platform":"linux","port":0,"accepting":true}"#.as_bytes(),
+        )
+        .unwrap();
+
+        match old {
+            Message::Announce { avatar, .. } => assert_eq!(avatar, 0),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // 编号 0 不随包发送，保持广播包精简
+        let bare = Message::announce("a", "甲", "windows", 0, true).to_bytes();
+
+        assert!(!bare.windows(8).any(|w| w == b"\"avatar\""));
+    }
+
+    #[test]
     fn garbage_is_ignored() {
         assert_eq!(Message::from_bytes(b"not json"), None);
         assert_eq!(Message::from_bytes(br#"{"kind":"nope"}"#), None);
@@ -147,5 +210,31 @@ mod tests {
     #[test]
     fn proto_version_is_one() {
         assert_eq!(PROTO_VERSION, 1);
+    }
+
+    #[test]
+    fn pk_travels_with_announce_and_defaults_empty() {
+        let with = Message::from_bytes(
+            &Message::announce("a", "甲", "windows", 0, true)
+                .with_pk("aa11")
+                .to_bytes(),
+        )
+        .unwrap();
+
+        match with {
+            Message::Announce { pk, .. } => assert_eq!(pk, "aa11"),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // 旧版广播没有 pk 字段也能解析
+        let old = Message::from_bytes(
+            r#"{"kind":"announce","version":1,"id":"x","name":"旧版","platform":"linux","port":0,"accepting":true}"#.as_bytes(),
+        )
+        .unwrap();
+
+        match old {
+            Message::Announce { pk, .. } => assert!(pk.is_empty()),
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }

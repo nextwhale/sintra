@@ -316,6 +316,36 @@
   }
   .file-btn svg { width: 20px; height: 20px; }
 
+  /* 阅后即焚：头部时钟按钮 + 底部选择卡片 */
+  .ttl-btn {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 6px 2px;
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .ttl-btn.on { color: var(--brand); }
+  .ttl-btn svg { width: 20px; height: 20px; }
+  .ttl-sheet { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; z-index: 30; }
+  .ttl-sheet.on { display: block; }
+  .ttl-card {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 12px;
+  }
+  .ttl-opt { display: flex; justify-content: space-between; padding: 12px; border-radius: 10px; font-size: 15px; cursor: pointer; }
+  .ttl-opt:active { transform: scale(.98); }
+  .ttl-opt.on { color: var(--brand); background: rgba(59,130,246,.16); }
+  .ttl-title { font-weight: 600; margin: 2px 4px 8px; }
+  .ttl-hint { font-size: 12px; color: var(--muted); margin: 8px 4px 2px; }
+
   #toast {
     position: fixed;
     left: 50%;
@@ -369,6 +399,9 @@
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
     </button>
     <div class="title" id="chat-title">聊天</div>
+    <button class="ttl-btn" id="ttl-btn" aria-label="消息时效">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    </button>
     <div class="sub" id="chat-sub"></div>
   </div>
   <div id="msgs"></div>
@@ -379,6 +412,15 @@
     </button>
     <textarea id="input" rows="1" placeholder="发消息…"></textarea>
     <button class="send-btn" id="send">发送</button>
+  </div>
+</div>
+
+<!-- 阅后即焚时效选择 -->
+<div id="ttl-sheet" class="ttl-sheet">
+  <div class="ttl-card">
+    <div class="ttl-title" id="ttl-title">消息时效</div>
+    <div id="ttl-opts"></div>
+    <div class="ttl-hint" id="ttl-hint"></div>
   </div>
 </div>
 
@@ -435,7 +477,17 @@
       emptyMsgs: '还没有消息，发一条试试',
       retry: '重试',
       retryTip: '未送达，点击重试补发',
-      sending: '发送中'
+      sending: '发送中',
+      ttlTitle: '消息时效',
+      ttlOff: '关闭',
+      ttl30m: '30 分钟',
+      ttl1h: '1 小时',
+      ttl3h: '3 小时',
+      ttl6h: '6 小时',
+      ttl12h: '12 小时',
+      ttl24h: '24 小时',
+      ttlHintOn: '开启后，看过这条会话里的消息，到点即自动删除',
+      ttlHintOff: '关闭状态：消息一直保存在本机'
     },
     en: {
       title: 'LightSend',
@@ -471,7 +523,17 @@
       emptyMsgs: 'No messages yet — send one',
       retry: 'Retry',
       retryTip: 'Not delivered — tap to retry',
-      sending: 'Sending'
+      sending: 'Sending',
+      ttlTitle: 'Message Timer',
+      ttlOff: 'Off',
+      ttl30m: '30 minutes',
+      ttl1h: '1 hour',
+      ttl3h: '3 hours',
+      ttl6h: '6 hours',
+      ttl12h: '12 hours',
+      ttl24h: '24 hours',
+      ttlHintOn: 'Once on, viewed messages in this chat are deleted after the timer',
+      ttlHintOff: 'Off: messages are kept on this device'
     }
   };
 
@@ -550,6 +612,141 @@
   }
 
   const uid = fingerprint();
+
+  /* 加密引导与页面其余逻辑都放进同一个异步块：
+     WebCrypto 全是异步 API，密钥就绪前不读写历史、不发消息 */
+
+  (async () => {
+
+  /* ---------- 加密：X25519 与宿主协商（可选）+ 本地历史加密 ---------- */
+
+  const MARK = 'LSE1:';
+
+  let transportKey = null; // 与宿主协商的对称密钥；浏览器太老没有 X25519 时为 null，收发回退明文
+  let storageKey = null;   // 本地历史加密密钥（随机生成，存 localStorage，同桌面端 store.key 的思路）
+  let myPkHex = '';
+
+  function bytesToB64(bytes) {
+    let s = '';
+
+    for (const b of bytes) s += String.fromCharCode(b);
+
+    return btoa(s);
+  }
+
+  function b64ToBytes(str) {
+    const s = atob(str);
+    const out = new Uint8Array(s.length);
+
+    for (let i = 0; i < s.length; i += 1) out[i] = s.charCodeAt(i);
+
+    return out;
+  }
+
+  function bytesToHex(bytes) {
+    return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function hexToBytes(hex) {
+    if (!hex || hex.length % 2) return null;
+
+    const out = new Uint8Array(hex.length / 2);
+
+    for (let i = 0; i < out.length; i += 1) {
+      const v = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+
+      if (Number.isNaN(v)) return null;
+      out[i] = v;
+    }
+
+    return out;
+  }
+
+  async function sealWith(key, text) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv }, key, new TextEncoder().encode(text)));
+    const blob = new Uint8Array(12 + ct.length);
+
+    blob.set(iv);
+    blob.set(ct, 12);
+
+    return MARK + bytesToB64(blob);
+  }
+
+  // 不是密文原样返回；密文解不开返回空串
+  async function openWith(key, payload) {
+    if (!payload || payload.indexOf(MARK) !== 0) return payload;
+
+    try {
+      const blob = b64ToBytes(payload.slice(MARK.length));
+      const pt = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: blob.slice(0, 12) }, key, blob.slice(12));
+
+      return new TextDecoder().decode(pt);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  const sealText = (text) => transportKey ? sealWith(transportKey, text) : text;
+  const openText = (text) => transportKey ? openWith(transportKey, text) : text;
+  const sealStore = (text) => storageKey ? sealWith(storageKey, text) : text;
+  const openStore = (text) => storageKey ? openWith(storageKey, text) : text;
+
+  try {
+    let storeRaw = localStorage.getItem('ls_store_' + uid);
+    let storeBytes = storeRaw ? b64ToBytes(storeRaw) : null;
+
+    if (!storeBytes || storeBytes.length !== 32) {
+      storeBytes = crypto.getRandomValues(new Uint8Array(32));
+      localStorage.setItem('ls_store_' + uid, bytesToB64(storeBytes));
+    }
+
+    storageKey = await crypto.subtle.importKey(
+      'raw', storeBytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  } catch (e) {
+    storageKey = null;
+  }
+
+  try {
+    const hostRaw = hexToBytes(String(window.__LS_HOST_PK || ''));
+
+    if (hostRaw && hostRaw.length === 32) {
+      let dhPriv = null;
+      const savedJwk = localStorage.getItem('ls_dh_' + uid);
+
+      if (savedJwk) {
+        try {
+          dhPriv = await crypto.subtle.importKey(
+            'jwk', JSON.parse(savedJwk), { name: 'X25519' }, true, ['deriveBits']);
+        } catch (e) {
+          dhPriv = null;
+        }
+      }
+
+      if (!dhPriv) {
+        const pair = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
+
+        dhPriv = pair.privateKey;
+        localStorage.setItem('ls_dh_' + uid,
+          JSON.stringify(await crypto.subtle.exportKey('jwk', dhPriv)));
+        myPkHex = bytesToHex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+        localStorage.setItem('ls_dhp_' + uid, myPkHex);
+      } else {
+        myPkHex = localStorage.getItem('ls_dhp_' + uid) || '';
+      }
+
+      const hostPub = await crypto.subtle.importKey('raw', hostRaw, { name: 'X25519' }, false, []);
+      const bits = await crypto.subtle.deriveBits({ name: 'X25519', public: hostPub }, dhPriv, 256);
+      const digest = await crypto.subtle.digest('SHA-256', bits);
+
+      transportKey = await crypto.subtle.importKey(
+        'raw', digest, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    }
+  } catch (e) {
+    transportKey = null;
+  }
 
   /* ---------- 随机昵称（跟随语言） ---------- */
 
@@ -639,7 +836,8 @@
     try {
       await post('/api/hello?id=' + encodeURIComponent(uid) +
         '&name=' + encodeURIComponent(currentName()) +
-        '&device=' + device, '', 'application/json');
+        '&device=' + device +
+        (myPkHex ? '&pk=' + encodeURIComponent(myPkHex) : ''), '', 'application/json');
     } catch (e) {
       document.getElementById('status').textContent = t('connectFail');
       return;
@@ -669,7 +867,26 @@
   const STORE_KEY = 'ls_chats_' + uid;
   let sessions = {};
 
-  try { sessions = JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (e) { sessions = {}; }
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+
+    if (raw) {
+      // 新数据是密文，老数据是明文 JSON；密文解不开再当明文试一次
+      let text = raw;
+
+      if (raw.startsWith(MARK)) {
+        text = await openStore(raw);
+
+        if (!text) text = raw;
+      }
+
+      try { sessions = JSON.parse(text) || {}; } catch (e) { sessions = {}; }
+    }
+  } catch (e) {
+    sessions = {};
+  }
+
+  let persistChain = Promise.resolve();
 
   function persist() {
     const slim = {};
@@ -679,7 +896,12 @@
       slim[key] = { name: s.name, platform: s.platform || '', unread: s.unread || 0, lines: (s.lines || []).slice(-200) };
     }
 
-    localStorage.setItem(STORE_KEY, JSON.stringify(slim));
+    const text = JSON.stringify(slim);
+
+    // 历史以密文落盘；串行排队保证写入顺序
+    persistChain = persistChain.then(async () => {
+      try { localStorage.setItem(STORE_KEY, await sealStore(text)); } catch (e) {}
+    });
   }
 
   function session(id, name, platform) {
@@ -696,6 +918,8 @@
   }
 
   function addLine(id, line) {
+    // 打开着的会话 = 立刻看过；其他消息等打开时再起算
+    line.viewed_at = (id === activeId) ? Date.now() : 0;
     session(id).lines.push(line);
 
     if (id !== activeId) {
@@ -706,6 +930,60 @@
     persist();
 
     if (id === activeId) renderMsgs(true);
+  }
+
+  /* ---------- 阅后即焚：看过起算，到点删除 ---------- */
+
+  const TTL_KEY = 'ls_ttl_' + uid;
+  let ttls = {};
+
+  try { ttls = JSON.parse(localStorage.getItem(TTL_KEY) || '{}') || {}; } catch (e) { ttls = {}; }
+
+  function saveTtls() {
+    localStorage.setItem(TTL_KEY, JSON.stringify(ttls));
+  }
+
+  function ttlOf(id) {
+    return ttls[id] || 0;
+  }
+
+  function markViewed(id) {
+    const s = sessions[id];
+
+    if (!s) return;
+
+    const now = Date.now();
+
+    for (const line of s.lines) {
+      if (!line.viewed_at) line.viewed_at = now;
+    }
+  }
+
+  function sweepBurn() {
+    const now = Date.now();
+    let dirty = false;
+
+    for (const id of Object.keys(sessions)) {
+      const ttl = ttls[id] || 0;
+
+      if (!ttl) continue;
+
+      const cutoff = ttl * 60 * 1000;
+      const s = sessions[id];
+      const before = s.lines.length;
+
+      s.lines = s.lines.filter(l => !l.viewed_at || now < l.viewed_at + cutoff);
+
+      if (s.lines.length !== before) dirty = true;
+    }
+
+    if (dirty) {
+      persist();
+
+      if (activeId) renderMsgs(false);
+
+      renderAll();
+    }
   }
 
   /* ---------- 联系人视图 ---------- */
@@ -940,7 +1218,9 @@
     const p = peers.find(x => x.id === id);
     const s = session(id, p ? p.name : undefined, p ? p.platform : undefined);
     s.unread = 0;
+    markViewed(id);
     persist();
+    refreshTtlBtn();
 
     document.getElementById('chat-title').textContent = s.name || id.slice(0, 8);
     document.getElementById('chat-sub').textContent =
@@ -960,6 +1240,67 @@
   }
 
   document.getElementById('back').onclick = closeChat;
+
+  /* ---------- 阅后即焚 UI：时钟按钮 + 底部时效卡片 ---------- */
+
+  const TTL_OPTIONS = [
+    [0, 'ttlOff'], [30, 'ttl30m'], [60, 'ttl1h'], [180, 'ttl3h'],
+    [360, 'ttl6h'], [720, 'ttl12h'], [1440, 'ttl24h']
+  ];
+  const ttlBtn = document.getElementById('ttl-btn');
+  const ttlSheet = document.getElementById('ttl-sheet');
+
+  function refreshTtlBtn() {
+    ttlBtn.className = 'ttl-btn' + (ttlOf(activeId) ? ' on' : '');
+  }
+
+  function renderTtlSheet() {
+    const current = ttlOf(activeId);
+
+    document.getElementById('ttl-title').textContent = t('ttlTitle');
+    document.getElementById('ttl-hint').textContent = current ? t('ttlHintOn') : t('ttlHintOff');
+
+    const box = document.getElementById('ttl-opts');
+
+    box.innerHTML = '';
+
+    for (const [minutes, key] of TTL_OPTIONS) {
+      const active = minutes === current;
+      const opt = document.createElement('div');
+
+      opt.className = 'ttl-opt' + (active ? ' on' : '');
+      opt.textContent = t(key);
+
+      if (active) {
+        const check = document.createElement('span');
+
+        check.textContent = '✓';
+        opt.appendChild(check);
+      }
+
+      opt.onclick = () => {
+        if (activeId) {
+          ttls[activeId] = minutes;
+          saveTtls();
+        }
+
+        ttlSheet.classList.remove('on');
+        refreshTtlBtn();
+      };
+      box.appendChild(opt);
+    }
+  }
+
+  ttlBtn.onclick = () => {
+    if (activeId) {
+      renderTtlSheet();
+      ttlSheet.classList.add('on');
+    }
+  };
+
+  ttlSheet.onclick = (e) => {
+    if (e.target === ttlSheet) ttlSheet.classList.remove('on');
+  };
 
   /* ---------- 收消息：/api/poll 按发送者名字归入会话，按消息 id 去重 ---------- */
 
@@ -1001,7 +1342,13 @@
           const key = hit ? hit.id : 'n:' + m.from;
 
           if (hit) session(key, hit.name, hit.platform);
-          addLine(key, { out: false, kind: 'text', text: m.text, st: 'sent', at: Date.now() });
+          addLine(key, {
+            out: false,
+            kind: 'text',
+            text: await openText(m.text),
+            st: 'sent',
+            at: Date.now()
+          });
           fresh += 1;
         }
 
@@ -1012,6 +1359,9 @@
     } catch (e) {
       // 断网：下一轮再试
     }
+
+    // 顺路扫一遍阅后即焚
+    sweepBurn();
   }
 
   poll();
@@ -1030,10 +1380,12 @@
   }
 
   async function relayText(to, text, mid) {
+    // 与宿主协商过密钥就走密文；老浏览器/老宿主明文回退
+    const body = await sealText(text);
     const reply = await post('/api/relay?to=' + encodeURIComponent(to) +
       '&from=' + encodeURIComponent(currentName()) +
       '&id=' + encodeURIComponent(uid) +
-      '&mid=' + encodeURIComponent(mid), text, 'text/plain; charset=utf-8').then(r => r.json());
+      '&mid=' + encodeURIComponent(mid), body, 'text/plain; charset=utf-8').then(r => r.json());
 
     if (!reply.ok) throw new Error(t('notOnline'));
   }
@@ -1189,6 +1541,7 @@
     document.getElementById('input').placeholder = t('inputPh');
     document.getElementById('send').textContent = t('send');
     document.getElementById('pick').setAttribute('aria-label', t('pickFile'));
+    document.getElementById('ttl-btn').setAttribute('aria-label', t('ttlTitle'));
     document.getElementById('chat-title').textContent = t('chatTitle');
 
     const statusEl = document.getElementById('status');
@@ -1201,6 +1554,7 @@
   }
 
   localize();
+  })();
 </script>
 </body>
 </html>

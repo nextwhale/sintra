@@ -7,13 +7,17 @@ use nsh_core::prelude::*;
 use crate::icons::{self, Icon};
 use crate::theme;
 
-/// 圆头像：品牌色 22% 叠加 + 首字符；离线整体压暗、不带任何徽标
+/// 圆头像：内置编号（1..=20）画对应脸谱，0 则按首字符画品牌色圆；
+/// 离线整体压暗、不带任何徽标。
 ///
 /// 在线时右下角压绿色在线点；`device` 为 `Some` 时再垫一枚设备图标（PC/手机/平板，
 /// 无底色无边框），图标整体压出头像边线、绿点叠在图标右下角——聊天气泡里的头像
 /// 传 `None`，只留绿点。
+/// `name` 收 `String`：返回类型在 2024 edition 会捕获入参生命周期，
+/// 借用入参会把调用处一起拖下水
 pub fn avatar(
-    name: &str,
+    name: String,
+    avatar: u8,
     size: f32,
     online: bool,
     dark: bool,
@@ -21,25 +25,34 @@ pub fn avatar(
 ) -> impl IntoElement {
     let initial = name.chars().next().map(String::from).unwrap_or_default();
 
-    let base = view()
-        .relative()
-        .w(px(size))
-        .h(px(size))
-        .child(
-            view()
-                .w(px(size))
-                .h(px(size))
-                .rounded(px(size / 2.0))
-                .items_center()
-                .justify_center()
-                .bg(move || theme::brand().alpha(if online { 0.28 } else { 0.12 }))
-                .opacity(if online { 1.0 } else { 0.55 })
-                .child(
-                    text(initial)
-                        .text_size(px(size * 0.42))
-                        .text_color(|| theme::white()),
-                ),
-        );
+    let base = if avatar > 0 {
+        view().relative().w(px(size)).h(px(size)).opacity(if online {
+            1.0
+        } else {
+            0.55
+        })
+        .child(crate::avatar::element(avatar, size))
+    } else {
+        view()
+            .relative()
+            .w(px(size))
+            .h(px(size))
+            .child(
+                view()
+                    .w(px(size))
+                    .h(px(size))
+                    .rounded(px(size / 2.0))
+                    .items_center()
+                    .justify_center()
+                    .bg(move || theme::brand().alpha(if online { 0.28 } else { 0.12 }))
+                    .opacity(if online { 1.0 } else { 0.55 })
+                    .child(
+                        text(initial)
+                            .text_size(px(size * 0.42))
+                            .text_color(|| theme::white()),
+                    ),
+            )
+    };
 
     if !online {
         return base.into_element();
