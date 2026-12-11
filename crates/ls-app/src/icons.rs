@@ -63,8 +63,6 @@ pub enum Icon {
     List,
     /// 发送成功（彩色圆底 + 白色勾，双色不走字体）
     Sent,
-    /// 发送失败/被拒（彩色圆底 + 白色叉，双色不走字体）
-    Failed,
     /// 头像徽标：电脑（自绘，小尺寸字体字形会糊）
     Pc,
     /// 头像徽标：手机
@@ -96,7 +94,6 @@ impl Icon {
             Icon::Qr
             | Icon::List
             | Icon::Sent
-            | Icon::Failed
             | Icon::Pc
             | Icon::Phone
             | Icon::Pad
@@ -515,7 +512,7 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
             }
         }
         // 徽标：color 当圆底色，符号固定白色
-        Icon::Sent | Icon::Failed => {
+        Icon::Sent => {
             if let Some(path) = circle(12.0, 12.0, 11.0) {
                 pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
             }
@@ -530,11 +527,7 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
                 ..Stroke::default()
             };
 
-            let strokes: [Option<tiny_skia::Path>; 2] = if kind == Icon::Sent {
-                [line(7.0, 12.6, 10.6, 16.0), line(10.6, 16.0, 17.2, 8.6)]
-            } else {
-                [line(8.4, 8.4, 15.6, 15.6), line(15.6, 8.4, 8.4, 15.6)]
-            };
+            let strokes = [line(7.0, 12.6, 10.6, 16.0), line(10.6, 16.0, 17.2, 8.6)];
 
             for path in strokes.into_iter().flatten() {
                 pixmap.stroke_path(&path, &white, &tick, t, None);
@@ -634,7 +627,7 @@ fn unpremultiply(value: u8, alpha: u8) -> u8 {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 15] = [
+    const ALL: [Icon; 14] = [
         Icon::Send,
         Icon::File,
         Icon::Star,
@@ -644,7 +637,6 @@ mod tests {
         Icon::Settings,
         Icon::Clock,
         Icon::Sent,
-        Icon::Failed,
         Icon::Pc,
         Icon::Phone,
         Icon::Pad,

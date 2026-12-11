@@ -1674,20 +1674,6 @@ impl State {
         }
     }
 
-    /// 某个联系人的头像编号；查不到（手机/网页设备）按首字符兜底
-    pub fn avatar_of(&self, peer_id: &str) -> u8 {
-        if peer_id == "phone" {
-            return 0;
-        }
-
-        self.peers
-            .get_untracked()
-            .iter()
-            .find(|peer| peer.id == peer_id)
-            .map(|peer| peer.avatar)
-            .unwrap_or(0)
-    }
-
     /// 本机局域网 IPv4；取不到就空串（资料页显示「—」）
     pub fn my_ipv4(&self) -> String {
         ls_core::naming::local_ipv4().map(|ip| ip.to_string()).unwrap_or_default()
