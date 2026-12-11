@@ -2,7 +2,6 @@
 //!
 //! 只做视觉，不持有状态；颜色一律取自 `theme` 的 token。
 
-use nsh_core::color::Rgba;
 use nsh_core::prelude::*;
 
 use crate::icons::{self, Icon};
@@ -186,15 +185,6 @@ pub fn switch(on: bool, dark: bool, on_toggle: impl Fn() + 'static) -> impl Into
                 .ml(px(if on { 18.0 } else { 2.0 })),
         )
         .on_press(move || on_toggle())
-}
-
-/// 纯色小圆点（在线状态用）
-pub fn dot(color: Rgba, size: f32) -> impl IntoElement {
-    view()
-        .w(px(size))
-        .h(px(size))
-        .rounded(px(size / 2.0))
-        .bg(move || color)
 }
 
 /// 分组标题（12px、次文字色）

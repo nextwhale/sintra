@@ -51,6 +51,12 @@ pub enum Icon {
     Qr,
     /// 设置（齿轮）
     Settings,
+    /// 消息（对话气泡）
+    Chat,
+    /// 联系人（两个人）
+    Contacts,
+    /// 关闭（叉号）
+    Close,
     /// 最近（时钟）
     Clock,
     /// 列表视图（自绘）
@@ -80,7 +86,11 @@ impl Icon {
             Icon::Star => Some('\u{E734}'),
             Icon::StarOn => Some('\u{E735}'),
             Icon::Back => Some('\u{E72B}'),
-            Icon::Settings => Some('\u{E713}'),
+            // 设置改用自绘齿盘：Windows 的 MDL2 齿轮与 macOS 矢量版外形差太多
+            Icon::Settings
+            | Icon::Chat
+            | Icon::Contacts
+            | Icon::Close => None,
             Icon::Clock => Some('\u{E823}'),
             // 双色徽标必须自绘；设备徽标太小，字体字形在这个尺寸会糊
             Icon::Qr
@@ -317,6 +327,71 @@ fn from_vector(kind: Icon, side: u32, color: Rgba) -> Vec<u8> {
 
             if let Some(path) = builder.finish() {
                 pixmap.fill_path(&path, &paint, FillRule::EvenOdd, t, None);
+            }
+        }
+        Icon::Chat => {
+            // 圆角对话气泡 + 左下小尾巴
+            let mut builder = PathBuilder::new();
+            builder.move_to(5.0, 4.0);
+            builder.quad_to(3.0, 4.0, 3.0, 6.0);
+            builder.line_to(3.0, 15.0);
+            builder.quad_to(3.0, 17.0, 5.0, 17.0);
+            builder.line_to(6.5, 17.0);
+            builder.line_to(6.5, 21.0);
+            builder.line_to(11.0, 17.0);
+            builder.line_to(19.0, 17.0);
+            builder.quad_to(21.0, 17.0, 21.0, 15.0);
+            builder.line_to(21.0, 6.0);
+            builder.quad_to(21.0, 4.0, 19.0, 4.0);
+            builder.close();
+
+            if let Some(path) = builder.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
+            }
+        }
+        Icon::Contacts => {
+            // 两个人：后面的人压淡一档做出前后层次，实心轮廓小尺寸也认得清
+            let mut faint = Paint::default();
+            faint.set_color(tiny_skia::Color::from_rgba8(r, g, b, (a as f32 * 0.55) as u8));
+            faint.anti_alias = true;
+
+            let mut head2 = PathBuilder::new();
+            head2.push_circle(16.6, 8.6, 2.7);
+            if let Some(path) = head2.finish() {
+                pixmap.fill_path(&path, &faint, FillRule::Winding, t, None);
+            }
+
+            let mut body2 = PathBuilder::new();
+            body2.move_to(16.0, 19.8);
+            body2.cubic_to(16.0, 15.6, 18.0, 13.8, 19.8, 14.1);
+            body2.cubic_to(21.6, 14.4, 22.4, 16.6, 22.4, 19.8);
+            body2.close();
+            if let Some(path) = body2.finish() {
+                pixmap.fill_path(&path, &faint, FillRule::Winding, t, None);
+            }
+
+            // 前面的人：头 + 肩
+            let mut head = PathBuilder::new();
+            head.push_circle(9.0, 8.2, 3.6);
+            if let Some(path) = head.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+            }
+
+            let mut body = PathBuilder::new();
+            body.move_to(2.6, 19.8);
+            body.cubic_to(2.6, 15.0, 5.4, 13.2, 9.0, 13.2);
+            body.cubic_to(12.6, 13.2, 15.4, 15.0, 15.4, 19.8);
+            body.close();
+            if let Some(path) = body.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
+            }
+        }
+        Icon::Close => {
+            for path in [line(6.5, 6.5, 17.5, 17.5), line(17.5, 6.5, 6.5, 17.5)]
+                .into_iter()
+                .flatten()
+            {
+                pixmap.stroke_path(&path, &paint, &stroke, t, None);
             }
         }
         Icon::Clock => {

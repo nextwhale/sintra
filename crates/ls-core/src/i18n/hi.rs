@@ -35,7 +35,7 @@ pub const TR: Tr = Tr {
     file_offer: "{} ने एक फ़ाइल भेजी",
     action_accept: "स्वीकारें",
     action_reject: "अस्वीकारें",
-    tab_messages: "🕰 संदेश",
+    tab_messages: "संदेश",
     tab_contacts: "संपर्क",
     filter_hint: "संपर्क फ़िल्टर करें…",
     empty_messages: "अभी कोई संदेश नहीं",

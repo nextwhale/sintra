@@ -6,7 +6,7 @@ mod messages;
 use std::rc::Rc;
 
 use ls_core::i18n::{Lang, Tr, tr};
-use nsh_core::element::desktop::MenuItem;
+use nsh_core::element::desktop::{popup_menu_at, MenuItem};
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
@@ -16,7 +16,8 @@ use crate::state::{self, LineStatus, Page, State, Tab};
 use crate::theme;
 use crate::widgets;
 pub const WIDTH: f32 = 300.0;
-pub const HEIGHT: f32 = 380.0;
+/// 原「标题行 + 页签行」合并成一行后，省出的高度全部让给消息/联系人列表
+pub const HEIGHT: f32 = 412.0;
 /// 文件接收提示窗
 pub const OFFER_WIDTH: f32 = 320.0;
 pub const OFFER_HEIGHT: f32 = 240.0;
@@ -187,7 +188,6 @@ pub fn content() -> impl IntoElement {
     let line_state = s.clone();
     let bg_state = s.clone();
     let head_state = s.clone();
-    let pages_state = s.clone();
 
     view()
         .w(px(WIDTH))
@@ -200,7 +200,6 @@ pub fn content() -> impl IntoElement {
         .border_color(move || theme::line(line_state.dark.get()))
         .bg(move || theme::panel_bg(bg_state.dark.get()))
         .child(dynamic(move || header(head_state.clone())))
-        .child(dynamic(move || pages(pages_state.clone())))
         .child(dynamic(move || body(s.clone())))
 }
 
@@ -218,89 +217,102 @@ fn body(s: Rc<State>) -> impl IntoElement {
     }
 }
 
+/// 顶部单行：应用名 + 组合页签（消息|联系人）+ 二维码/设置。
+///
+/// 应用名只做纯文本不加样式；页签是一个连体分段控件；
+/// 二维码、设置顺延在同一行右端。
 fn header(s: Rc<State>) -> impl IntoElement {
     let t = tr(s.lang.get());
     let dark = s.dark.get();
+    let tab = s.tab.get();
     let scan = s.clone();
     let setup = s.clone();
+    let messages_state = s.clone();
+    let contacts_state = s.clone();
 
     view()
         .flex_row()
         .items_center()
-        .justify_between()
+        .gap(px(6.0))
         // 面板钉在托盘处，不允许拖动
         .window_drag(false)
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    text(t.app_name)
-                        .text_size(px(17.0))
-                        .text_color(move || theme::text_color(dark)),
-                )
-                // 二维码：点开扫码页（PC 只能被扫）
-                .child(
-                    view()
-                        .p(px(2.0))
-                        .rounded(px(7.0))
-                        .window_drag(false)
-                        .on_press(move || scan.page.set(Page::Qr))
-                        .child(icons::icon(Icon::Qr, 18.0, theme::muted())),
-                )
-                // 设置：页签换成消息/联系人后，设置从这里进
-                .child(
-                    view()
-                        .p(px(2.0))
-                        .rounded(px(7.0))
-                        .window_drag(false)
-                        .on_press(move || setup.page.set(Page::Setup))
-                        .child(icons::icon(Icon::Settings, 18.0, theme::muted())),
-                ),
+            text(t.app_name)
+                .text_size(px(15.0))
+                .text_color(move || theme::text_color(dark)),
         )
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(5.0))
-                .child(widgets::dot(theme::success(), 7.0))
-                .child(
-                    text(t.status_online)
-                        .text_size(px(11.0))
-                        .text_color(|| theme::brand()),
-                ),
+                .gap(px(2.0))
+                .p(px(2.0))
+                .rounded(px(999.0))
+                .bg(move || theme::surface(dark))
+                .border(px(1.0))
+                .border_color(move || theme::line(dark))
+                .child(tab_seg(
+                    messages_state,
+                    t.tab_messages,
+                    tab == Tab::Messages,
+                    Tab::Messages,
+                ))
+                .child(tab_seg(
+                    contacts_state,
+                    t.tab_contacts,
+                    tab == Tab::Contacts,
+                    Tab::Contacts,
+                )),
+        )
+        // 中段弹性撑开：二维码、设置贴右缘
+        .child(view().flex_1())
+        .child(
+            view()
+                .p(px(2.0))
+                .rounded(px(7.0))
+                .window_drag(false)
+                .on_press(move || scan.page.set(Page::Qr))
+                .child(icons::icon(Icon::Qr, 18.0, theme::muted())),
+        )
+        .child(
+            view()
+                .p(px(2.0))
+                .rounded(px(7.0))
+                .window_drag(false)
+                .on_press(move || setup.page.set(Page::Setup))
+                .child(icons::icon(Icon::Settings, 18.0, theme::muted())),
         )
 }
 
-fn pages(s: Rc<State>) -> impl IntoElement {
-    let t = tr(s.lang.get());
-    let tab = s.tab.get();
-    let messages_state = s.clone();
-    let contacts_state = s;
-
+/// 组合页签里的单个分段：选中时品牌实底，未选中透明
+fn tab_seg(s: Rc<State>, label: &'static str, active: bool, tab: Tab) -> impl IntoElement {
     view()
         .flex_row()
-        .gap(px(6.0))
+        .items_center()
+        .px(px(9.0))
+        .py(px(4.0))
+        .rounded(px(999.0))
+        .bg(move || {
+            if active {
+                theme::brand()
+            } else {
+                theme::clear()
+            }
+        })
         .window_drag(false)
-        .child(widgets::pill(
-            Some(Icon::Clock),
-            t.tab_messages,
-            tab == Tab::Messages,
-            move || {
-                messages_state.page.set(Page::People);
-                messages_state.tab.set(Tab::Messages);
-            },
-        ))
-        .child(widgets::pill(
-            Some(Icon::File),
-            t.tab_contacts,
-            tab == Tab::Contacts,
-            move || {
-                contacts_state.page.set(Page::People);
-                contacts_state.tab.set(Tab::Contacts);
-            },
-        ))
+        .on_press(move || {
+            s.page.set(Page::People);
+            s.tab.set(tab);
+        })
+        .child(
+            text(label).text_size(px(theme::FS_SMALL)).text_color(move || {
+                if active {
+                    theme::white()
+                } else {
+                    theme::muted()
+                }
+            }),
+        )
 }
 
 /// 消息 / 联系人共用一个面板体，切换只换这里。
@@ -341,7 +353,10 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
     let file_state = s.clone();
     let send_state = s.clone();
     let input_state = s.clone();
-    let list_state = s;
+    let reply_state = s.clone();
+    let list_state = s.clone();
+    let scroll_ref = nsh_core::element::element_ref();
+    s.register_chat_scroll(scroll_ref.clone());
 
     view()
         .flex_col()
@@ -408,14 +423,19 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                 .border(px(1.0))
                 .border_color(move || theme::line(dark))
                 .p(px(8.0))
+                .element_ref(&scroll_ref)
                 .child(dynamic(move || chat_messages(&list_state, dark))),
         )
         .child(
             view()
+                .flex_col()
+                .window_drag(false)
+                .child(reply_bar(&reply_state, dark))
+                .child(
+            view()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .window_drag(false)
                 .child(
                     view()
                         .w(px(36.0))
@@ -488,7 +508,50 @@ fn chat(s: Rc<State>, _t: &'static Tr, dark: bool) -> impl IntoElement {
                                 .text_color(|| theme::white()),
                         ),
                 ),
+            ),
         )
+}
+
+/// 输入框顶部的回复条：缩略引用 + 关闭
+fn reply_bar(s: &Rc<State>, dark: bool) -> AnyElement {
+    let state = s.clone();
+
+    dynamic(move || {
+        let Some(reply) = state.reply.get() else {
+            return view().h(px(0.0)).into_element();
+        };
+
+        let close = state.clone();
+
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .w_full()
+            .px(px(8.0))
+            .py(px(4.0))
+            .mb(px(6.0))
+            .rounded(px(8.0))
+            .bg(move || theme::surface(dark))
+            .border(px(1.0))
+            .border_color(move || theme::line(dark))
+            .child(
+                text(format!("回复：{}", one_line(&reply.text)))
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(theme::FS_SMALL - 1.0))
+                    .text_color(|| theme::muted()),
+            )
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .p(px(2.0))
+                    .rounded(px(5.0))
+                    .on_press(move || close.clear_reply())
+                    .child(icons::icon(Icon::Close, 11.0, theme::muted())),
+            )
+            .into_element()
+    })
 }
 
 /// 气泡最大宽度：面板内容约 254，气泡占 186（约 73%），加上头像也 < 90%
@@ -499,6 +562,8 @@ const TEXT_MAX: f32 = BUBBLE_MAX - 20.0;
 /// 会话记录
 fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
     let lines = s.lines.get();
+    s.clear_line_refs();
+    s.sync_chat_scroll(lines.len());
 
     if lines.is_empty() {
         return view()
@@ -548,23 +613,26 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
 
         // 文件消息：附件图标 + 文件名（单行省略）；
         // 文字消息：给定确定宽度，长消息才会折行而不是横向溢出
-        let inner: AnyElement = if let Some(name) = file_name {
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(view().flex_shrink_0().child(icons::icon(
-                    Icon::File,
-                    15.0,
-                    theme::muted(),
-                )))
-                .child(
-                    text(name)
-                        .max_w(px(120.0))
-                        .text_size(px(theme::FS_SMALL + 1.0))
-                        .text_color(move || theme::text_color(dark)),
-                )
-                .into_element()
+        let (inner, content_width): (AnyElement, f32) = if let Some(name) = file_name {
+            (
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(view().flex_shrink_0().child(icons::icon(
+                        Icon::File,
+                        15.0,
+                        theme::muted(),
+                    )))
+                    .child(
+                        text(name)
+                            .max_w(px(120.0))
+                            .text_size(px(theme::FS_SMALL + 1.0))
+                            .text_color(move || theme::text_color(dark)),
+                    )
+                    .into_element(),
+                141.0,
+            )
         } else {
             let natural = estimate_width(&body);
             // 短消息按估宽收窄，长消息恰好卡在 TEXT_MAX，避免气泡被 max_w 裁掉
@@ -574,8 +642,53 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
                 (natural + 2.0).max(24.0)
             };
 
-            message_text(&body, dark).w(px(width)).into_element()
+            (
+                message_text(&body, dark).w(px(width)).into_element(),
+                width,
+            )
         };
+
+        // 引用回复：气泡顶部一条可点的缩略引用，点了滚回原消息
+        let mut content = view().flex_col().gap(px(4.0));
+
+        if let Some(reply) = &line.reply {
+            let jump_state = s.clone();
+            let target = reply.id;
+            let quote_width = (content_width - 10.0).max(60.0);
+
+            content = content.child(
+                view()
+                    .w(px(quote_width))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(move || {
+                        if outgoing {
+                            theme::panel_bg(dark)
+                        } else {
+                            theme::surface(dark)
+                        }
+                    })
+                    .border(px(1.0))
+                    .border_color(|| theme::brand())
+                    .on_press(move || jump_state.reveal_line(target))
+                    .child(
+                        text(one_line(&reply.text))
+                            .w(px((quote_width - 12.0).max(40.0)))
+                            .truncate()
+                            .text_size(px(theme::FS_SMALL - 1.0))
+                            .text_color(|| theme::muted()),
+                    ),
+            );
+        }
+
+        let inner = content.child(inner);
+
+        // 右键：复制（选中优先，否则整条）+ 回复；同时登记行锚点供引用跳转
+        let menu_state = s.clone();
+        let menu_line = line.clone();
+        let row_ref = nsh_core::element::element_ref();
+        s.register_line_ref(line_id, row_ref.clone());
 
         let bubble = view()
             .max_w(px(BUBBLE_MAX))
@@ -597,7 +710,22 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
                     theme::line(dark)
                 }
             })
-            .child(inner);
+            .child(inner)
+            .on_context_menu(move |event: &nsh_core::ContextMenuEvent| {
+                let copy_state = menu_state.clone();
+                let copy_text = menu_line.text.clone();
+                let reply_state = menu_state.clone();
+                let reply_line = menu_line.clone();
+
+                let _ = popup_menu_at(
+                    vec![
+                        MenuItem::new("复制").on_select(move || copy_state.copy_text(&copy_text)),
+                        MenuItem::new("回复")
+                            .on_select(move || reply_state.set_reply(&reply_line)),
+                    ],
+                    event.page_position,
+                );
+            });
 
         // 发送状态放到气泡外侧，避免挤占气泡宽度
         let status_el = if outgoing {
@@ -625,7 +753,7 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
             widgets::avatar(&peer_name, 30.0, peer_online, dark, None)
         };
 
-        column = column.child(if outgoing {
+        let row = if outgoing {
             let mut row = view()
                 .flex_row()
                 .items_start()
@@ -646,23 +774,26 @@ fn chat_messages(s: &Rc<State>, dark: bool) -> AnyElement {
                 .w_full()
                 .child(avatar)
                 .child(bubble)
-        });
+        };
+
+        column = column.child(row.element_ref(&row_ref));
     }
 
-    // 整列一起可选：跨消息拖选，右键菜单里保留系统的复制/全选
+    // 整列一起可选：跨消息拖选；右键菜单由气泡自己接管，不再弹系统菜单
     let select_state = s.clone();
-    let menu_state = s.clone();
 
     column = column
         .selectable(true)
-        .selection_menu(vec![
-            MenuItem::new("引用").on_select(move || menu_state.quote_selection()),
-        ])
         .on_text_selection_change(move |event: &TextSelectionEvent| {
             select_state.set_selection(event.text.clone());
         });
 
     column.into_element()
+}
+
+/// 引用缩略文字压成一行
+fn one_line(text: &str) -> String {
+    text.lines().collect::<Vec<_>>().join(" ")
 }
 
 /// 粗略估宽：英文按 7px、其它按 12.5px（字号 13）

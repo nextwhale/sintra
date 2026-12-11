@@ -24,7 +24,6 @@ const WS_EX_LAYERED: u32 = 0x0008_0000;
 const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
-const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 const GWL_EXSTYLE: i32 = -20;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
@@ -279,9 +278,10 @@ fn run_window() {
             (pos, side)
         };
 
-        // 诊断实验：去掉 TOOLWINDOW/NOACTIVATE，看 OLE 握手是否能到达
+        // TOOLWINDOW：任务栏与 Alt+Tab 都不显示宠物窗口（拖放靠上面的
+        // RegisterDragDrop 接收，不受这个样式影响）
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST,
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             class.as_ptr(),
             title.as_ptr(),
             WS_POPUP,

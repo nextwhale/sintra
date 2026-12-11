@@ -44,3 +44,9 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
     "CGContext",
     "CGImage",
 ] }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+# GTK4 后端：托盘、通知、单实例（GApplication over D-Bus）都由它接管
+nsh-platform-linux = { version = "0.8.0", default-features = false }
+# 「选择文件」对话框；gtk4 由 nsh-platform-linux 统一版本
+gtk4 = { version = "0.11", default-features = false, features = ["v4_14"] }

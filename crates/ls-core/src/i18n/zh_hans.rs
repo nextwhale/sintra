@@ -35,7 +35,7 @@ pub const TR: Tr = Tr {
     file_offer: "{} 发来了文件",
     action_accept: "接收",
     action_reject: "拒绝",
-    tab_messages: "🕰 消息",
+    tab_messages: "消息",
     tab_contacts: "联系人",
     filter_hint: "输入查找…",
     empty_messages: "还没有消息",

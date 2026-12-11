@@ -8,9 +8,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ls_core::contacts::{ChatContact, ChatStore, ContactStore};
+use ls_core::chatdb::{ChatDb, StoredMessage};
+use ls_core::contacts::ChatContact;
 use ls_core::i18n::Lang;
-use ls_core::settings::{Settings, Store};
+use ls_core::maindb::MainDb;
+use ls_core::settings::Settings;
 use ls_core::transfer::{MirrorPeer, PeerMirror};
 use ls_core::webpeers::WebHub;
 use nsh_core::element::desktop::WindowRef;
@@ -44,6 +46,13 @@ pub enum LineStatus {
     Failed,
 }
 
+/// 一条消息的引用回复：目标行号 + 引用时截下的缩略文字
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyRef {
+    pub id: u64,
+    pub text: String,
+}
+
 /// 会话里的一条记录
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatLine {
@@ -57,6 +66,8 @@ pub struct ChatLine {
     pub mid: String,
     /// Some 即文件消息：(文件名, 本地路径)，重试补发要用路径
     pub file: Option<(String, std::path::PathBuf)>,
+    /// 引用回复的是哪条消息
+    pub reply: Option<ReplyRef>,
 }
 
 /// 等网页设备取走的出站消息：后台线程轮询宿主 `/api/acked` 判断送达
@@ -121,9 +132,10 @@ pub struct State {
     pub clear_tick: Signal<u32>,
     /// 语言下拉是否展开
     pub settings: RefCell<Settings>,
-    pub store: Store,
-    pub contacts: ContactStore,
-    pub chat_store: ChatStore,
+    /// 主数据库（设置、收藏、聊天联系人）；打不开就只在本进程里
+    main_db: Option<MainDb>,
+    /// 聊天记录 SQLite（只放消息）；打不开就只在内存里
+    chats_db: Option<ChatDb>,
     /// 网页设备接入：/api/hello 注册进来，发现线程捎带广播、/api/push 暂存消息
     web_hub: WebHub,
     /// 发现表的镜像：H5 的 /api/peers 列表与 /api/relay 代转发靠它
@@ -161,8 +173,16 @@ pub struct State {
     history: RefCell<HashMap<String, Vec<ChatLine>>>,
     /// 会话输入框的暂存文本：逐字输入不重绘，发送后才清空
     draft: RefCell<String>,
-    /// 会话里最近一次选中的文字：右键「引用」时取它
+    /// 会话里最近一次选中的文字：右键「复制」时优先用它
     selection: RefCell<String>,
+    /// 当前的回复状态（输入框顶部那条引用）
+    pub reply: Signal<Option<ReplyRef>>,
+    /// 每行消息的引用锚点：点引用块时滚动回原消息
+    line_refs: RefCell<HashMap<u64, nsh_core::element::ElementRef>>,
+    /// 会话滚动容器的锚点：新消息进来时滚到底
+    chat_scroll: RefCell<Option<nsh_core::element::ElementRef>>,
+    /// 上次渲染时的行数
+    chat_len: Cell<usize>,
     /// 每次清空草稿 +1：输入框靠它的奇偶换嵌套结构强制重挂载
     /// （NSH 的 default_value 只在节点首挂载时生效，复用节点不会刷新文本）
     pub rebuild_key: Cell<u64>,
@@ -180,8 +200,19 @@ pub struct State {
 
 impl State {
     fn new() -> Self {
-        let store = Store::new(Store::default_path());
-        let mut settings = store.load();
+        let main_db = MainDb::open(&MainDb::default_path())
+            .map_err(|err| log::warn!("主数据库没打开（{err}），设置与联系人不落盘"))
+            .ok();
+
+        // 旧版 JSON 数据一次性导入（表里有数据就跳过）
+        if let Some(db) = main_db.as_ref() {
+            db.import_legacy_json(&ls_core::settings::app_dir());
+        }
+
+        let mut settings = main_db
+            .as_ref()
+            .and_then(MainDb::load_settings)
+            .unwrap_or_default();
 
         // 收件目录标准化：~/Downloads/LightSend/received（两平台一致）。
         // 旧版默认是 下载目录/轻传 或 下载目录/LightSend（无 received 子目录），
@@ -248,13 +279,20 @@ impl State {
             }
 
             settings.download_dir = std_dir;
-            let _ = store.save(&settings);
+
+            if let Some(db) = main_db.as_ref() {
+                let _ = db.save_settings(&settings);
+            }
         }
 
-        let contacts = ContactStore::new(ContactStore::default_path());
-        let favorites = contacts.load();
-        let chat_store = ChatStore::new(ChatStore::default_path());
-        let chat_contacts = chat_store.load();
+        let favorites = main_db
+            .as_ref()
+            .map(MainDb::load_contacts)
+            .unwrap_or_default();
+        let chat_contacts = main_db
+            .as_ref()
+            .map(MainDb::load_chats)
+            .unwrap_or_default();
         let web_hub = WebHub::new();
 
         let skin = std::env::args()
@@ -370,6 +408,19 @@ impl State {
                 .ok();
         }
 
+        let chats_db = ChatDb::open(&ChatDb::default_path())
+            .map_err(|err| log::warn!("聊天记录库没打开（{err}），本次记录只在内存里"))
+            .ok();
+
+        let (history, line_seq) = match chats_db.as_ref().map(ChatDb::load) {
+            Some(Ok(rows)) => load_history(rows),
+            Some(Err(err)) => {
+                log::warn!("聊天记录读取失败：{err}");
+                (HashMap::new(), 1)
+            }
+            None => (HashMap::new(), 1),
+        };
+
         Self {
             lang: signal(resolve_lang(&settings)),
             page: signal(Page::People),
@@ -388,9 +439,8 @@ impl State {
             accepting: signal(settings.accepting),
             skin: signal(skin),
             ring: signal(false),
-            store,
-            contacts,
-            chat_store,
+            main_db,
+            chats_db,
             web_hub,
             peer_mirror,
             settings: RefCell::new(settings),
@@ -411,11 +461,15 @@ impl State {
             active: signal(None),
             lines: signal(Vec::new()),
             clear_tick: signal(0),
-            history: RefCell::new(HashMap::new()),
+            history: RefCell::new(history),
             draft: RefCell::new(String::new()),
             selection: RefCell::new(String::new()),
+            reply: signal(None),
+            line_refs: RefCell::new(HashMap::new()),
+            chat_scroll: RefCell::new(None),
+            chat_len: Cell::new(0),
             rebuild_key: Cell::new(0),
-            line_seq: Cell::new(0),
+            line_seq: Cell::new(line_seq),
             send_results,
             pending_acks,
             drag_files: RefCell::new(None),
@@ -535,9 +589,10 @@ impl State {
                     },
                     text: item.text.clone(),
                     at: item.at,
-                    id: 0,
+                    id: self.next_line_id(),
                     status: LineStatus::Sent,
                     mid: String::new(),
+                    reply: None,
                 },
             );
 
@@ -602,11 +657,15 @@ impl State {
             return;
         }
 
-        if let Err(err) = self.chat_store.upsert(id, name, platform) {
+        let Some(db) = self.main_db.as_ref() else {
+            return;
+        };
+
+        if let Err(err) = db.upsert_chat(id, name, platform) {
             log::warn!("聊天联系人落盘失败：{err}");
         }
 
-        self.chat_contacts.set(self.chat_store.load());
+        self.chat_contacts.set(db.load_chats());
     }
 
     /// 打开和某个联系人的会话
@@ -614,6 +673,8 @@ impl State {
         self.active.set(Some(device_id.to_owned()));
         self.page.set(Page::Chat);
         self.draft.replace(String::new());
+        self.reply.set(None);
+        self.chat_len.set(0);
         self.show_lines(device_id);
         self.mark_inbox_seen();
     }
@@ -621,6 +682,8 @@ impl State {
     pub fn close_chat(&self) {
         self.active.set(None);
         self.page.set(Page::People);
+        self.reply.set(None);
+        self.chat_len.set(0);
     }
 
     /// 当前会话的联系人；离线收藏和手机会话也要能打开历史消息。
@@ -674,45 +737,77 @@ impl State {
         self.draft.replace(text);
     }
 
-    /// 记录会话里选中的文字（右键「引用」用）
+    /// 记录会话里选中的文字（右键「复制」用）
     pub fn set_selection(&self, text: String) {
         self.selection.replace(text);
     }
 
-    /// 把选中的文字以引用形式塞进输入框
-    pub fn quote_selection(&self) {
+    /// 右键「复制」：优先复制选中的片段，没选中就复制整条
+    pub fn copy_text(&self, whole: &str) {
         let selected = self.selection.borrow().trim().to_owned();
+        let text = if selected.is_empty() {
+            whole.to_owned()
+        } else {
+            selected
+        };
 
-        if selected.is_empty() {
+        drop(nsh_core::element::set_clipboard(text));
+    }
+
+    /// 右键「回复」：记下要引用的消息
+    pub fn set_reply(&self, line: &ChatLine) {
+        let text: String = line.text.chars().take(80).collect();
+
+        self.reply.set(Some(ReplyRef { id: line.id, text }));
+    }
+
+    pub fn clear_reply(&self) {
+        self.reply.set(None);
+    }
+
+    /// 消息列表重建时登记每行的锚点，供引用块跳转
+    pub fn register_line_ref(&self, id: u64, element: nsh_core::element::ElementRef) {
+        self.line_refs.borrow_mut().insert(id, element);
+    }
+
+    /// 会话滚动容器的锚点：新消息进来时滚到底
+    pub fn register_chat_scroll(&self, element: nsh_core::element::ElementRef) {
+        self.chat_scroll.replace(Some(element));
+    }
+
+    /// 行数变了才滚到底：回看历史时不被状态刷新打断
+    pub fn sync_chat_scroll(&self, count: usize) {
+        if self.chat_len.get() == count {
             return;
         }
 
-        let quoted = selected
-            .lines()
-            .map(|line| format!("> {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        self.chat_len.set(count);
 
-        let mut draft = self.draft.borrow().clone();
-
-        if !draft.is_empty() && !draft.ends_with('\n') {
-            draft.push('\n');
+        if let Some(scroll) = self.chat_scroll.borrow().as_ref() {
+            scroll.scroll_to_end(false);
         }
+    }
 
-        draft.push_str(&quoted);
-        draft.push('\n');
-        self.draft.replace(draft);
+    /// 列表重建前清掉旧锚点
+    pub fn clear_line_refs(&self) {
+        self.line_refs.borrow_mut().clear();
+    }
 
-        // 输入框的 default_value 只在重挂载时生效：换结构 + 换 key
-        self.rebuild_key.set(self.rebuild_key.get() + 1);
-        self.clear_tick
-            .set(self.clear_tick.get_untracked().wrapping_add(1));
+    /// 点引用块：滚回原消息
+    pub fn reveal_line(&self, id: u64) {
+        let reference = self.line_refs.borrow().get(&id).cloned();
+
+        if let Some(reference) = reference {
+            reference.reveal(
+                nsh_core::RevealOptions::default()
+                    .vertical(nsh_core::ScrollAlignment::Center),
+            );
+        }
     }
 
     /// 造一条出站消息：领编号、初始状态「发送中」；`file` 非空即文件消息
     fn outgoing_line(&self, text: String, file: Option<(String, std::path::PathBuf)>) -> ChatLine {
-        let id = self.line_seq.get();
-        self.line_seq.set(id + 1);
+        let id = self.next_line_id();
         let mid = format!("{}-{id}", self.settings.borrow().device_id);
 
         ChatLine {
@@ -723,6 +818,7 @@ impl State {
             status: LineStatus::Sending,
             mid,
             file,
+            reply: None,
         }
     }
 
@@ -737,7 +833,8 @@ impl State {
         }
 
         if let Some(peer) = self.active_peer() {
-            let line = self.outgoing_line(text.clone(), None);
+            let mut line = self.outgoing_line(text.clone(), None);
+            line.reply = self.reply.get_untracked();
             let mid = line.mid.clone();
             let line_id = line.id;
             self.push_line(&peer.id, line);
@@ -745,6 +842,7 @@ impl State {
             self.transfer_to(&peer, &text, None, line_id, &mid);
         }
 
+        self.reply.set(None);
         self.reset_draft();
     }
 
@@ -762,8 +860,9 @@ impl State {
             return;
         };
 
-        // AppKit 的 NSOpenPanel 只能在主线程弹，macOS 上异步拿路径再回来发。
-        #[cfg(target_os = "macos")]
+        // AppKit 的 NSOpenPanel 只能在主线程弹，macOS 上异步拿路径再回来发；
+        // Linux 的 GTK 对话框同样只能主线程弹（嵌套主循环内等响应）。
+        #[cfg(any(target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
         {
             let state = crate::state::state();
             nsh_core::element::spawn(async move {
@@ -777,7 +876,7 @@ impl State {
             return;
         }
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
         {
             let Some(path) = crate::platform::picker::pick_file() else {
                 return;
@@ -828,6 +927,10 @@ impl State {
                     target.status = LineStatus::Sending;
                 }
             }
+        }
+
+        if let Some(db) = self.chats_db.as_ref() {
+            db.update_status(line_id as i64, status_code(LineStatus::Sending));
         }
 
         if self.active.get_untracked().as_deref() == Some(device_id.as_str()) {
@@ -976,6 +1079,10 @@ impl State {
                 for line in lines.iter_mut() {
                     if let Some(&(_, status)) = drained.iter().find(|(id, _)| *id == line.id) {
                         line.status = status;
+
+                        if let Some(db) = self.chats_db.as_ref() {
+                            db.update_status(line.id as i64, status_code(status));
+                        }
                     }
                 }
             }
@@ -999,6 +1106,8 @@ impl State {
     }
 
     fn push_line(&self, device_id: &str, line: ChatLine) {
+        self.persist_line(device_id, &line);
+
         let mut history = self.history.borrow_mut();
         let lines = history.entry(device_id.to_owned()).or_default();
 
@@ -1014,6 +1123,41 @@ impl State {
 
         if self.active.get_untracked().as_deref() == Some(device_id) {
             self.lines.set(snapshot);
+        }
+    }
+
+    /// 领一个行号：重启后从库里最大 id 继续
+    fn next_line_id(&self) -> u64 {
+        let id = self.line_seq.get();
+        self.line_seq.set(id + 1);
+        id
+    }
+
+    /// 落库；失败只记日志，不影响界面
+    fn persist_line(&self, device_id: &str, line: &ChatLine) {
+        let Some(db) = self.chats_db.as_ref() else {
+            return;
+        };
+
+        let stored = StoredMessage {
+            id: line.id as i64,
+            peer_id: device_id.to_owned(),
+            outgoing: line.outgoing,
+            text: line.text.clone(),
+            at_ms: epoch_ms(line.at),
+            status: status_code(line.status),
+            mid: line.mid.clone(),
+            file_name: line.file.as_ref().map(|(name, _)| name.clone()),
+            file_path: line
+                .file
+                .as_ref()
+                .map(|(_, path)| path.to_string_lossy().to_string()),
+            reply_id: line.reply.as_ref().map(|reply| reply.id as i64),
+            reply_text: line.reply.as_ref().map(|reply| reply.text.clone()),
+        };
+
+        if let Err(err) = db.insert(&stored) {
+            log::warn!("聊天记录落库失败：{err}");
         }
     }
 
@@ -1160,8 +1304,15 @@ impl State {
 
     /// 「收藏」按钮；`name` 存下来，离线时也能显示
     pub fn toggle_favorite(&self, peer_id: &str, name: &str) {
-        let _ = self.contacts.toggle(peer_id, name);
-        self.favorites.set(self.contacts.load());
+        let Some(db) = self.main_db.as_ref() else {
+            return;
+        };
+
+        if let Err(err) = db.toggle_favorite(peer_id, name) {
+            log::warn!("收藏落盘失败：{err}");
+        }
+
+        self.favorites.set(db.load_contacts());
     }
 
     /// 输入框逐字回调：只暂存，不 trim、不截断、不改写
@@ -1254,9 +1405,13 @@ impl State {
 
     pub fn save(&self) {
         let settings = self.settings.borrow();
-        if let Err(error) = self.store.save(&settings) {
-            log::warn!("设置保存失败：{error}");
+
+        if let Some(db) = self.main_db.as_ref() {
+            if let Err(error) = db.save_settings(&settings) {
+                log::warn!("设置保存失败：{error}");
+            }
         }
+
         self.dirty.set(false);
     }
 
@@ -1541,6 +1696,89 @@ pub(crate) fn filter_contacts(
         .collect()
 }
 
+/// 行状态 ↔ 库里的整数编码
+fn status_code(status: LineStatus) -> i32 {
+    match status {
+        LineStatus::Sending => 0,
+        LineStatus::Sent => 1,
+        LineStatus::Failed => 2,
+    }
+}
+
+/// Instant 落成 Unix 毫秒：以「现在」为锚点反推
+fn epoch_ms(at: std::time::Instant) -> i64 {
+    let now = std::time::Instant::now();
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|span| span.as_millis() as i64)
+        .unwrap_or(0);
+
+    if at >= now {
+        wall
+    } else {
+        wall - now.duration_since(at).as_millis() as i64
+    }
+}
+
+/// 反过来：把库里的时间戳换成本次进程的 Instant（早于进程启动的按现在算）
+fn instant_from_ms(ms: i64) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|span| span.as_millis() as i64)
+        .unwrap_or(0);
+    let delta = (wall - ms).max(0) as u64;
+
+    now.checked_sub(std::time::Duration::from_millis(delta))
+        .unwrap_or(now)
+}
+
+/// 启动时把库里的记录摊回「联系人 → 消息列表」，并给出下一个可用行号。
+///
+/// 上次退出时还停在「发送中」的行已经不可能再送达，恢复成失败态，
+/// 让界面给出重试按钮。
+fn load_history(rows: Vec<StoredMessage>) -> (HashMap<String, Vec<ChatLine>>, u64) {
+    let mut history: HashMap<String, Vec<ChatLine>> = HashMap::new();
+    let mut max_id = 0u64;
+
+    for row in rows {
+        let id = row.id.max(0) as u64;
+        max_id = max_id.max(id);
+
+        let status = match row.status {
+            1 => LineStatus::Sent,
+            2 => LineStatus::Failed,
+            _ => LineStatus::Failed,
+        };
+
+        let file = row
+            .file_name
+            .map(|name| (name, row.file_path.map(std::path::PathBuf::from).unwrap_or_default()));
+
+        history
+            .entry(row.peer_id)
+            .or_default()
+            .push(ChatLine {
+                outgoing: row.outgoing,
+                text: row.text,
+                at: instant_from_ms(row.at_ms),
+                id,
+                status,
+                mid: row.mid,
+                file,
+                reply: match (row.reply_id, row.reply_text) {
+                    (Some(id), Some(text)) => Some(ReplyRef {
+                        id: id.max(0) as u64,
+                        text,
+                    }),
+                    _ => None,
+                },
+            });
+    }
+
+    (history, max_id + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -1584,6 +1822,7 @@ mod tests {
                 status: LineStatus::Sent,
                 mid: String::new(),
                 file: None,
+                reply: None,
             }],
         );
         history.insert(
@@ -1596,6 +1835,7 @@ mod tests {
                 status: LineStatus::Sent,
                 mid: String::new(),
                 file: None,
+                reply: None,
             }],
         );
 
@@ -1621,6 +1861,7 @@ mod tests {
                 status: LineStatus::Sent,
                 mid: String::new(),
                 file: None,
+                reply: None,
             }],
         );
 

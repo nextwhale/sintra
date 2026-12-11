@@ -21,6 +21,12 @@ mod vi;
 mod zh_hans;
 mod zh_hant;
 
+/// 应用的英文名（取自英文文案）：文件目录、协议标识等与语言无关的地方统一用它，
+/// 后续应用改名只需改 en.rs 一处
+pub fn english_name() -> &'static str {
+    en::TR.app_name
+}
+
 macro_rules! tr_fields {
     ($($field:ident),* $(,)?) => {
         pub struct Tr {

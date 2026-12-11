@@ -1,6 +1,4 @@
-//! 设置持久化：`settings.json`。
-//!
-//! 写入一律「临时文件 + rename」，避免断电或崩溃留下半个文件。
+//! 设置的默认值与路径：数据目录用应用英文名，改名后目录跟着变。
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -51,58 +49,87 @@ impl Default for Settings {
     }
 }
 
-pub struct Store {
-    path: PathBuf,
+/// 配置目录：`%APPDATA%\{应用英文名}`，其余平台 `~/.{应用英文名}`。
+///
+/// 目录名取自 i18n 的英文名，改应用名只需要改 `en.rs` 一处；
+/// 首次调用时把旧版「轻传」目录整体搬过来，老用户的记录不丢。
+pub fn app_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+
+    DIR.get_or_init(|| {
+        let name = crate::i18n::english_name();
+        let dir = match std::env::var_os("APPDATA") {
+            Some(appdata) => PathBuf::from(appdata).join(name),
+            None => home().join(format!(".{name}")),
+        };
+
+        migrate_legacy_dirs(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
 
-impl Store {
-    pub fn default_path() -> PathBuf {
-        app_dir().join("settings.json")
-    }
+/// 旧版数据目录（改名前的历史名字冻结在这里，不跟着应用名走）
+fn legacy_app_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
 
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// 文件缺失、损坏、字段不全都回默认值，不 panic、不打印技术错误
-    pub fn load(&self) -> Settings {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self, settings: &Settings) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let tmp = self.path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(settings)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-
-        {
-            use std::io::Write;
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-        }
-
-        std::fs::rename(&tmp, &self.path)
-    }
-}
-
-/// 配置目录：Windows 用 `%APPDATA%\轻传`，其余用 `~/.轻传`
-pub(crate) fn app_dir() -> PathBuf {
     if let Some(appdata) = std::env::var_os("APPDATA") {
-        return PathBuf::from(appdata).join("轻传");
+        dirs.push(PathBuf::from(appdata).join("轻传"));
     }
 
-    home().join(".轻传")
+    dirs.push(home().join(".轻传"));
+    dirs
+}
+
+/// 新目录还没有数据时，把旧目录整个搬过来；搬不动就逐文件复制
+fn migrate_legacy_dirs(target: &Path) {
+    let empty = std::fs::read_dir(target)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(true);
+
+    if !empty {
+        return;
+    }
+
+    for old in legacy_app_dirs() {
+        if !old.is_dir() || old == target {
+            continue;
+        }
+
+        if std::fs::rename(&old, target).is_ok() {
+            log::info!("数据目录迁移：{} -> {}", old.display(), target.display());
+            return;
+        }
+
+        // 跨盘或占用时退化为逐文件复制
+        let Ok(entries) = std::fs::read_dir(&old) else {
+            continue;
+        };
+
+        let mut copied = false;
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+
+            if !path.is_file() {
+                continue;
+            }
+
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+
+            if std::fs::copy(&path, target.join(name)).is_ok() {
+                copied = true;
+            }
+        }
+
+        if copied {
+            log::info!("数据目录迁移（复制）：{} -> {}", old.display(), target.display());
+            return;
+        }
+    }
 }
 
 fn home() -> PathBuf {
@@ -113,11 +140,15 @@ fn home() -> PathBuf {
 }
 
 pub fn default_download_dir() -> PathBuf {
-    // 收件目录两平台统一：下载目录/LightSend/received
-    home().join("Downloads").join("LightSend").join("received")
+    // 收件目录两平台统一：下载目录/<应用英文名>/received，
+    // 英文名取自 i18n（应用改名后目录跟着变）
+    home()
+        .join("Downloads")
+        .join(crate::i18n::english_name())
+        .join("received")
 }
 
-/// 旧版默认收件目录（迁移用）：英文根目录与中文「轻传」
+/// 旧版默认收件目录（迁移用）：历史名字冻结在这里，应用改名也不跟着变
 pub fn legacy_download_dirs() -> Vec<PathBuf> {
     let downloads = home().join("Downloads");
 
@@ -143,48 +174,7 @@ fn new_device_id() -> String {
     (nanos, std::process::id()).hash(&mut first);
 
     let mut second = std::collections::hash_map::DefaultHasher::new();
-    (nanos.rotate_left(17), std::process::id(), "轻传").hash(&mut second);
+    (nanos.rotate_left(17), std::process::id(), crate::i18n::english_name()).hash(&mut second);
 
     format!("{:016x}{:016x}", first.finish(), second.finish())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn save_then_load_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("settings.json"));
-        let mut settings = Settings::default();
-        settings.device_name = "书房台式".into();
-        settings.pet_position = Some((120.0, 340.0));
-        store.save(&settings).unwrap();
-        assert_eq!(store.load(), settings);
-    }
-
-    #[test]
-    fn missing_file_yields_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("nope.json"));
-        assert_eq!(store.load(), Settings::default());
-    }
-
-    #[test]
-    fn corrupt_file_yields_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        std::fs::write(&path, b"{ not json").unwrap();
-        assert_eq!(Store::new(path).load(), Settings::default());
-    }
-
-    #[test]
-    fn save_leaves_no_temp_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        let store = Store::new(path.clone());
-        store.save(&Settings::default()).unwrap();
-        assert!(path.exists());
-        assert!(!path.with_extension("json.tmp").exists());
-    }
 }
